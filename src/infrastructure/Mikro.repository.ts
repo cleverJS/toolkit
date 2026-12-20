@@ -19,7 +19,7 @@ import type { Kysely, SelectQueryBuilder } from 'kysely'
 import { PassThrough, pipeline, Transform } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
-import { drainedOrClosed, peekAndReplayStream } from '../utils/helpers/streams'
+import { peekAndReplayStream } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
@@ -218,7 +218,8 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       throw new Error('Sort is required when paginator is used')
     }
 
-    const level = this.#admitCall()
+    const level = MikroTransactionLevel.of(this.em)
+    level?.refuseCallIfFailed()
     const kysely = this.getKysely()
     const table = this.getTable()
     let qb = kysely.selectFrom(table) as SelectQueryBuilder<any, string, any>
@@ -265,16 +266,13 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       // Errors surface on the destroyed destination stream; nothing to do here.
     })
 
-    void MikroRepository.#reportingFailure(
-      () => MikroRepository.#pump(qb, passThrough),
-      (err) => level?.fail(err)
-    ).catch((err: unknown) => passThrough.destroy(err as Error))
+    MikroTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain)
 
     return transformToDomain
   }
 
   public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
-    const level = this.#admitCall()
+    const level = await this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough
 
@@ -394,28 +392,14 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
   }
 
-  static async #pump(qb: SelectQueryBuilder<any, string, any>, passThrough: PassThrough): Promise<void> {
-    for await (const row of qb.stream()) {
-      if (passThrough.destroyed) {
-        return
-      }
-      if (!passThrough.write(row) && !passThrough.destroyed) {
-        await drainedOrClosed(passThrough)
-      }
-    }
-    if (!passThrough.destroyed) {
-      passThrough.end()
-    }
-  }
-
-  #admitCall(): MikroTransactionLevel | undefined {
+  async #admitCall(): Promise<MikroTransactionLevel | undefined> {
     const level = MikroTransactionLevel.of(this.em)
-    level?.refuseCallIfFailed()
+    await level?.admitCall()
     return level
   }
 
   async #inOwnFork<T>(work: (repository: EntityRepository<DBEntity>, em: EntityManager) => Promise<T>): Promise<T> {
-    const level = this.#admitCall()
+    const level = await this.#admitCall()
     const em = this.em.fork({ clear: true, keepTransactionContext: true })
     const result = await MikroRepository.#reportingFailure(
       () => work(em.getRepository(this.config.entityClass), em),

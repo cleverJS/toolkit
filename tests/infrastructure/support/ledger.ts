@@ -1,18 +1,31 @@
-import {
-  AdapterType,
-  Condition,
-  ConditionAdapterRegistry,
-  ConditionBuilder,
-  KyselyConditionAdapter,
-  MikroOrmConditionAdapter,
-} from '@cleverjs/condition-builder'
+import { AdapterType, ConditionAdapterRegistry, KyselyConditionAdapter, MikroOrmConditionAdapter } from '@cleverjs/condition-builder'
 import { BaseEntity, EntitySchema, LoggerNamespace, MikroORM, Ref, RequestContext } from '@mikro-orm/core'
 import { MikroORM as MsSqlMikroORM } from '@mikro-orm/mssql'
 import { MikroORM as PostgreSqlMikroORM } from '@mikro-orm/postgresql'
-import { PassThrough, Readable } from 'stream'
 
 import { MikroIdentityMapper } from '../../../src'
 import { IMikroBulkInsertStrategy, MikroConnectionScope, MikroRepository } from '../../../src/mikro'
+
+import { createRowsViewSql } from './calls'
+
+export {
+  caught,
+  drain,
+  failingRowOn,
+  firstRowOf,
+  firstRowsOf,
+  forEachRow,
+  isSqlServerConfigured,
+  itemsStream,
+  itemsStreamFailingAfter,
+  noFailingRow,
+  numberedItems,
+  outcomeOf,
+  rejectionOf,
+  settledWithin,
+  sleep,
+  where,
+} from './calls'
 
 export type TDatabase = 'postgresql' | 'mssql'
 
@@ -59,6 +72,25 @@ export interface IParent {
   id: number
 }
 
+export class ViewRowEntity extends BaseEntity {
+  declare public id: number
+  declare public x: number
+}
+
+export interface IViewRow {
+  id: number
+  x: number
+}
+
+const ViewRowSchema = new EntitySchema<ViewRowEntity>({
+  class: ViewRowEntity,
+  tableName: 'ro_view_rows',
+  properties: {
+    id: { type: 'integer', primary: true, autoincrement: false },
+    x: { type: 'integer' },
+  },
+})
+
 export interface ILedger {
   database: TDatabase
   orm: MikroORM
@@ -69,13 +101,14 @@ export interface ILedger {
   sent: string[]
 }
 
-export function isSqlServerConfigured(): boolean {
-  return process.env.MSSQL_HOST !== undefined && process.env.MSSQL_HOST !== ''
-}
-
-async function initOrm(database: TDatabase, sent: string[], driverOptions: Record<string, unknown>): Promise<MikroORM> {
+async function initOrm(
+  database: TDatabase,
+  sent: string[],
+  driverOptions: Record<string, unknown>,
+  entities: EntitySchema<any>[]
+): Promise<MikroORM> {
   const common = {
-    entities: [ParentSchema, ItemSchema],
+    entities: [ParentSchema, ItemSchema, ...entities],
     debug: ['query', 'query-params'] as LoggerNamespace[],
     colors: false,
     logger: (message: string) => sent.push(message),
@@ -101,9 +134,13 @@ async function initOrm(database: TDatabase, sent: string[], driverOptions: Recor
   })
 }
 
-export async function connectLedger(database: TDatabase, driverOptions: Record<string, unknown> = {}): Promise<ILedger> {
+export async function connectLedger(
+  database: TDatabase,
+  driverOptions: Record<string, unknown> = {},
+  entities: EntitySchema<any>[] = []
+): Promise<ILedger> {
   const sent: string[] = []
-  const orm = await initOrm(database, sent, driverOptions)
+  const orm = await initOrm(database, sent, driverOptions, entities)
 
   const conditionRegistry = new ConditionAdapterRegistry()
   conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
@@ -165,18 +202,6 @@ export function statementsWith(ledger: ILedger, value: string): string[] {
   return ledger.sent.filter((message) => message.includes(`'${value}'`))
 }
 
-export async function settledWithin<T>(milliseconds: number, pending: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`still waiting after ${milliseconds} ms`)), milliseconds)
-  })
-  try {
-    return await Promise.race([pending, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
 export async function lockParentRow(ledger: ILedger, id: number): Promise<{ release: () => Promise<void> }> {
   const em = ledger.orm.em.fork()
   await em.begin()
@@ -188,83 +213,37 @@ export async function lockParentRow(ledger: ILedger, id: number): Promise<{ rele
   return { release: () => em.rollback() }
 }
 
-export function where(fields: Record<string, string | number>): Condition {
-  return ConditionBuilder.create(fields).build()
-}
-
-export function itemsStream(rows: TNewItem[]): PassThrough & AsyncIterable<IItem> {
-  const stream = new PassThrough({ objectMode: true })
-  for (const row of rows) {
-    stream.write(row)
-  }
-  stream.end()
-  return stream as PassThrough & AsyncIterable<IItem>
-}
-
-function* rowsThenFailing(count: number, failure: Error): Generator<TNewItem> {
-  for (let row = 1; row <= count; row++) {
-    yield { code: `b${row}` }
-  }
-  throw failure
-}
-
-export function itemsStreamFailingAfter(count: number, failure: Error): PassThrough & AsyncIterable<IItem> {
-  return Readable.from(rowsThenFailing(count, failure)) as unknown as PassThrough & AsyncIterable<IItem>
-}
-
 export async function rowsInTransaction(ledger: ILedger): Promise<number> {
   const em = ledger.scope.getConnection()
   const rows = (await em.getConnection().execute('select count(*) as n from ro_items', [], 'all', em.getTransactionContext())) as { n: unknown }[]
   return Number(rows[0]?.n)
 }
 
-export function numberedItems(prefix: string, count: number): TNewItem[] {
-  return Array.from({ length: count }, (_value, index) => ({ code: `${prefix}${index}` }))
-}
-
-export async function firstRowOf<T>(stream: AsyncIterable<T>): Promise<T | undefined> {
-  for await (const row of stream) {
-    return row
+export async function withRowsView<T>(
+  ledger: ILedger,
+  value: string,
+  use: (viewLedger: ILedger, rows: MikroRepository<ViewRowEntity, IViewRow, 'id'>) => Promise<T>,
+  count = 1000
+): Promise<T> {
+  const connection = ledger.orm.em.getConnection()
+  await connection.execute(createRowsViewSql(ledger.database, 'ro_view_rows', value, count))
+  const viewLedger = await connectLedger(ledger.database, {}, [ViewRowSchema])
+  try {
+    const rows = new MikroRepository<ViewRowEntity, IViewRow, 'id'>(
+      viewLedger.scope,
+      new MikroIdentityMapper<IViewRow, ViewRowEntity>(ViewRowEntity),
+      {
+        entityClass: ViewRowEntity,
+        conditionRegistry: viewLedger.conditionRegistry,
+      }
+    )
+    return await use(viewLedger, rows)
+  } finally {
+    await viewLedger.orm.close(true)
+    await connection.execute('drop view if exists ro_view_rows')
   }
-  return undefined
-}
-
-export async function forEachRow<T>(stream: AsyncIterable<T>, visit: (row: T) => Promise<unknown>): Promise<void> {
-  for await (const row of stream) {
-    await visit(row)
-  }
-}
-
-export async function drain(stream: AsyncIterable<unknown>): Promise<unknown[]> {
-  const rows: unknown[] = []
-  for await (const row of stream) {
-    rows.push(row)
-  }
-  return rows
 }
 
 export async function inRequest<T>(ledger: ILedger, fn: () => Promise<T>): Promise<T> {
   return RequestContext.create(ledger.orm.em, fn)
-}
-
-export async function outcomeOf(pending: Promise<unknown>): Promise<string> {
-  try {
-    await pending
-    return 'ok'
-  } catch (error) {
-    return error instanceof Error ? error.name : typeof error
-  }
-}
-
-export async function caught(pending: Promise<unknown>): Promise<void> {
-  await outcomeOf(pending)
-}
-
-export async function rejectionOf(pending: Promise<unknown>): Promise<Error> {
-  try {
-    await pending
-  } catch (error) {
-    return error as Error
-  }
-  throw new Error('expected a rejection')
 }

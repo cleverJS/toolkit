@@ -12,6 +12,23 @@ export function drainedOrClosed(stream: Writable): Promise<void> {
   })
 }
 
+export async function pumpRows(rows: () => AsyncIterable<unknown>, destination: PassThrough, readToEnd = false): Promise<void> {
+  for await (const row of rows()) {
+    if (destination.destroyed) {
+      if (readToEnd) {
+        continue
+      }
+      return
+    }
+    if (!destination.write(row) && !destination.destroyed) {
+      await drainedOrClosed(destination)
+    }
+  }
+  if (!destination.destroyed) {
+    destination.end()
+  }
+}
+
 /**
  * Peeks at the first chunk of a readable stream and returns it along with a replay stream
  * that contains all data (including the first chunk).

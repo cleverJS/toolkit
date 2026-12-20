@@ -2,7 +2,7 @@ import { EntityManager, IsolationLevel as MikroIsolationLevel } from '@mikro-orm
 import type { Kysely } from 'kysely'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
-import { detectKyselyDialect } from '../bulk-insert/mikro/detectKyselyDialect'
+import { detectKyselyDialect, KyselyDialect } from '../bulk-insert/mikro/detectKyselyDialect'
 
 import { IConnectionScope, IsolationLevel, TransactionOptions } from './IConnectionScope'
 import { MikroTransactionLevel } from './MikroTransactionLevel'
@@ -29,16 +29,14 @@ export class MikroConnectionScope implements IConnectionScope<EntityManager> {
 
   public async transaction<T>(fn: () => Promise<T>, options?: TransactionOptions): Promise<T> {
     const outer = this.getConnection()
-    MikroTransactionLevel.of(outer)?.refuseCallIfFailed()
+    await MikroTransactionLevel.of(outer)?.admitCall()
     const level = new MikroTransactionLevel()
     let result: T
     try {
       result = await outer.transactional(
-        async (txEm) => {
+        (txEm) => {
           level.bind(txEm)
-          const value = await this.als.run(txEm, fn)
-          level.refuseCommitIfFailed()
-          return value
+          return level.run(() => this.als.run(txEm, fn))
         },
         options?.isolationLevel ? { isolationLevel: isolationLevelMap[options.isolationLevel] } : undefined
       )
@@ -53,26 +51,19 @@ export class MikroConnectionScope implements IConnectionScope<EntityManager> {
 
   static async #failOuterIfServerEndedTransaction(outer: EntityManager, error: unknown): Promise<void> {
     const outerLevel = MikroTransactionLevel.of(outer)
-    if (!outerLevel || outerLevel.hasFailed || !MikroConnectionScope.#isSqlServer(outer)) {
-      return
-    }
-    if (!(await MikroConnectionScope.#isTransactionOpen(outer))) {
-      outerLevel.fail(error)
+    if (outerLevel && MikroConnectionScope.#dialectOf(outer) === 'mssql') {
+      await outerLevel.failIfServerEndedTransaction(() => MikroConnectionScope.#isTransactionOpen(outer), error)
     }
   }
 
-  static #isSqlServer(em: EntityManager): boolean {
-    return detectKyselyDialect((em as unknown as { getKysely(): Kysely<any> }).getKysely()) === 'mssql'
+  static #dialectOf(em: EntityManager): KyselyDialect {
+    return detectKyselyDialect((em as unknown as { getKysely(): Kysely<any> }).getKysely())
   }
 
   static async #isTransactionOpen(em: EntityManager): Promise<boolean> {
-    try {
-      const rows = (await em.getConnection().execute('select @@trancount as trancount', [], 'all', em.getTransactionContext())) as {
-        trancount: number
-      }[]
-      return rows[0]?.trancount > 0
-    } catch {
-      return false
-    }
+    const rows = (await em.getConnection().execute('select @@trancount as trancount', [], 'all', em.getTransactionContext())) as {
+      trancount: number
+    }[]
+    return rows[0]?.trancount > 0
   }
 }
