@@ -19,7 +19,7 @@ import type { Kysely, SelectQueryBuilder } from 'kysely'
 import { PassThrough, pipeline, Transform } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
-import { peekAndReplayStream } from '../utils/helpers/streams'
+import { drainedOrClosed, peekAndReplayStream } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
@@ -218,6 +218,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       throw new Error('Sort is required when paginator is used')
     }
 
+    const level = this.#admitCall()
     const kysely = this.getKysely()
     const table = this.getTable()
     let qb = kysely.selectFrom(table) as SelectQueryBuilder<any, string, any>
@@ -264,23 +265,16 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       // Errors surface on the destroyed destination stream; nothing to do here.
     })
 
-    void (async () => {
-      try {
-        for await (const row of qb.stream()) {
-          if (!passThrough.write(row)) {
-            await new Promise<void>((resolve) => passThrough.once('drain', resolve))
-          }
-        }
-        passThrough.end()
-      } catch (err) {
-        passThrough.destroy(err as Error)
-      }
-    })()
+    void MikroRepository.#reportingFailure(
+      () => MikroRepository.#pump(qb, passThrough),
+      (err) => level?.fail(err)
+    ).catch((err: unknown) => passThrough.destroy(err as Error))
 
     return transformToDomain
   }
 
   public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+    const level = this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough
 
@@ -309,13 +303,17 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
 
     const strategy = this.config.bulkInsertStrategy ?? MikroRepository.#defaultBulkInsertStrategy
 
-    return strategy.execute({
-      kysely: this.getKysely(),
-      isInTransaction: this.scope.isInTransaction(),
-      table: this.getTable(),
-      stream: entityStream,
-      objectToDBmapping,
-    })
+    return MikroRepository.#reportingFailure(
+      () =>
+        strategy.execute({
+          kysely: this.getKysely(),
+          isInTransaction: this.scope.isInTransaction(),
+          table: this.getTable(),
+          stream: entityStream,
+          objectToDBmapping,
+        }),
+      (error) => level?.fail(error)
+    )
   }
 
   protected getKysely(): AnyKysely {
@@ -387,9 +385,42 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
   }
 
+  static async #reportingFailure<T>(call: () => Promise<T>, report: (error: unknown) => void): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      report(error)
+      throw error
+    }
+  }
+
+  static async #pump(qb: SelectQueryBuilder<any, string, any>, passThrough: PassThrough): Promise<void> {
+    for await (const row of qb.stream()) {
+      if (passThrough.destroyed) {
+        return
+      }
+      if (!passThrough.write(row) && !passThrough.destroyed) {
+        await drainedOrClosed(passThrough)
+      }
+    }
+    if (!passThrough.destroyed) {
+      passThrough.end()
+    }
+  }
+
+  #admitCall(): MikroTransactionLevel | undefined {
+    const level = MikroTransactionLevel.of(this.em)
+    level?.refuseCallIfFailed()
+    return level
+  }
+
   async #inOwnFork<T>(work: (repository: EntityRepository<DBEntity>, em: EntityManager) => Promise<T>): Promise<T> {
+    const level = this.#admitCall()
     const em = this.em.fork({ clear: true, keepTransactionContext: true })
-    const result = await work(em.getRepository(this.config.entityClass), em)
+    const result = await MikroRepository.#reportingFailure(
+      () => work(em.getRepository(this.config.entityClass), em),
+      (error) => level?.failOnDatabaseError(error)
+    )
     if (em.getUnitOfWork(false).getIdentityMap().values().length) {
       MikroTransactionLevel.of(em)?.adopt(em)
     }

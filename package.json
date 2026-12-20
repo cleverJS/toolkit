@@ -124,6 +124,7 @@
     "@eslint/js": "^9.39.2",
     "@mikro-orm/core": "^7.2.13",
     "@mikro-orm/decorators": "^7.2.13",
+    "@mikro-orm/mssql": "^7.2.13",
     "@mikro-orm/postgresql": "^7.2.13",
     "@swc/cli": "^0.8.1",
     "@swc/core": "^1.15.33",

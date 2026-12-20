@@ -1,4 +1,16 @@
-import { PassThrough, Readable } from 'stream'
+import { PassThrough, Readable, Writable } from 'stream'
+
+export function drainedOrClosed(stream: Writable): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const done = (): void => {
+      stream.off('drain', done)
+      stream.off('close', done)
+      resolve()
+    }
+    stream.on('drain', done)
+    stream.on('close', done)
+  })
+}
 
 /**
  * Peeks at the first chunk of a readable stream and returns it along with a replay stream
@@ -69,8 +81,8 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
       throw new Error('Stream is empty')
     }
 
-    if (!outputStream.write(firstChunk)) {
-      await new Promise<void>((resolve) => outputStream.once('drain', resolve))
+    if (!outputStream.write(firstChunk) && !outputStream.destroyed) {
+      await drainedOrClosed(outputStream)
     }
 
     async function pumpRest() {
@@ -84,8 +96,8 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
         if (outputStream.destroyed) {
           return
         }
-        if (!outputStream.write(chunk)) {
-          await new Promise<void>((resolve) => outputStream.once('drain', resolve))
+        if (!outputStream.write(chunk) && !outputStream.destroyed) {
+          await drainedOrClosed(outputStream)
         }
       }
       if (!outputStream.destroyed) {
