@@ -10,7 +10,7 @@ TypeScript library: generic Repository pattern, bulk insert strategies, connecti
 
 ```ts
 // Engine-agnostic core: interfaces, mappers, utilities, IBulkInsertStrategy contract
-import { IRepository, IConnectionScope, FieldMapper, IdentityMapper, Paginator, ... } from '@cleverjs/toolkit'
+import { IRepository, IConnectionScope, TransactionRolledBackError, FieldMapper, IdentityMapper, Paginator, ... } from '@cleverjs/toolkit'
 
 // Knex-backed repository, scope, and bulk insert strategies (no load-time peers; drivers loaded on use)
 import { KnexRepository, KnexConnectionScope, resolveBulkInsertStrategy, ... } from '@cleverjs/toolkit/knex'
@@ -159,6 +159,18 @@ interface IMikroRepositoryConfig<DBEntity extends BaseEntity = any, DomainEntity
 }
 ```
 
+**One EntityManager fork per call (4.0).** Every method that goes through MikroORM (all except `stream()` and `bulkInsert()`, which use Kysely) works in its own `em.fork()` of the scope's EntityManager, with an empty identity map; inside a transaction the fork keeps the transaction context. Consequences:
+
+- Two calls never share related objects: compare related entities by primary key, not by identity.
+- A change to an entity reached through a read result (related entity, collection item) is not saved by any later repository write.
+- Outside a transaction, a change made through the EntityManager (`scope.getConnection()`, `em.create`) or to a `findPartial()` result is not saved by a repository write. Inside `scope.transaction()`, MikroORM flushes the transaction's EntityManager at commit: everything in it is saved then, including entities loaded through `scope.getConnection()` before or inside the transaction and `em.create(...)` made inside it.
+- `insert` / `insertMany` / `updateOne` / `updateById` replace a saved related entity (or its `ref()`) with the fork's own reference holding only the key (`update()` by condition does not). A mapper's `toEntity` must not read other fields of related entities; a change to a held related entity is not saved. A new related entity without a primary key is passed as it is: after a failed write it keeps an id and stays marked saved, so it must not be reused.
+- Lazy loading (`Reference.load()`, `Collection.init()`, `wrap(e).init()`) works after a transaction ends, because `MikroConnectionScope` moves the call forks to the enclosing transaction, or out of any transaction after the outermost one. A custom `IConnectionScope` that runs its own transaction does not get this.
+- Unit tests that mock the EntityManager must provide `fork()`, `getTransactionContext()` and the fork's `getUnitOfWork(false).getIdentityMap()`.
+- Subscribers receive the call's fork as `args.em`. Calls on `orm.em` outside `RequestContext` work.
+
+Full list for services upgrading: README, "Migrating from 3.x to 4.0".
+
 **MikroORM 7 setup notes:**
 
 - Recommended entity declaration is `defineEntity({ class, tableName, properties: p => ({...}) })` from `@mikro-orm/core`. No decorators, no `reflect-metadata`, no `experimentalDecorators` / `emitDecoratorMetadata` in tsconfig. Pass the resulting schema to `MikroORM.init({ entities: [...] })`; pass the class to `entityClass`/`MikroIdentityMapper` (the class still carries the metadata).
@@ -212,6 +224,24 @@ interface IConnectionScope<TConnection = unknown> {
 | `MikroConnectionScope` | `EntityManager` | `@mikro-orm/core` |
 | `KnexConnectionScope` | `Knex` | `knex` |
 
+**Rollback-only (4.0).** A transaction becomes *rollback-only* when a repository call in it fails with a database error: it can then only roll back. Each `scope.transaction()` call, nested ones included, is its own transaction for this; a call affects the innermost one it runs in. Applies to `MikroConnectionScope` + `MikroRepository` and `KnexConnectionScope` + `KnexRepository`, every repository method including `stream()` and `bulkInsert()`:
+
+- The callback throws → rollback, the same error is rethrown.
+- A repository call fails with a database error → its error reaches the caller unchanged, and the innermost transaction becomes rollback-only. Which errors count: MikroORM, all methods but `stream()` / `bulkInsert()`: `DriverException`. Knex, same methods: any error of a query the repository sent, including knex pre-send errors such as `Undefined binding(s)`. `stream()`: any error of its query while rows are read (not the row mapper). `bulkInsert()`: any error once rows are being sent (input stream after its first row, hook or mapper on a later row, the strategy); an error before anything is sent (input stream failing on its first row, hook or mapper on the first row) does not count. Toolkit errors that send nothing (`Entity to update not found`) and mapper / hook errors elsewhere do not count.
+- Any later call in a rollback-only transaction, a nested `transaction()` included, throws `TransactionRolledBackError` at once and sends nothing (`stream()` throws when called). Calls already running (`Promise.all`) are not stopped.
+- The callback caught the error and returned → nothing is committed; `transaction()` throws `TransactionRolledBackError` with the first error as `cause`. `cause` is a `DriverException` for MikroORM em-based methods, the raw driver / input / strategy error for `stream()`, `bulkInsert()` and all Knex methods.
+- A failed nested transaction (savepoint) does not make the outer one rollback-only. On SQL Server the scope then checks `select @@trancount`; 0 (or a failed check) makes the outer one rollback-only too (1205, 245, 3998 end the whole transaction).
+- Not covered: raw queries (`scope.getConnection()`, `em.execute()`, `getKysely()`; sent even in a rollback-only transaction), queries a repository subclass sends itself, a transaction the toolkit did not open: a custom `IConnectionScope` with its own transaction, or `orm.em.transactional()` called directly (Mikro calls, `bulkInsert()` included, run in it, but no rollback-only, no stream read-to-end, no SQL Server check). `knex.transaction()` called directly: every `KnexRepository` call runs outside it (`KnexConnectionScope` returns the base knex), as in 3.x.
+
+Rules for code inside `scope.transaction()` (details and examples: README, "Connection Scope (Transactions)"):
+
+- Let a database error propagate or rethrow it; to go on after an error, run the step in a nested `scope.transaction()` and catch outside it.
+- No parallel repository calls (`Promise.all` / `allSettled` / `any` / `race`). Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
+- Do not call other methods of the same transaction while a `stream()` is being read (hangs on large results). A stream stopped early is read to the end before the next call and the commit; a never-read stream only at the commit.
+- Retry deadlocks and serialization failures by running the outermost transaction again; match `code` `40001` / `40P01` or `number` `1205` on the error and its `cause`; build the written data again on each attempt.
+- Do HTTP calls, e-mails and queue messages after the transaction resolved.
+- SQL Server: keep XACT_ABORT OFF; set session options through the driver options (`driverOptions`), never with a `SET` query.
+
 ---
 
 ## 3. Bulk insert strategies
@@ -250,7 +280,7 @@ function resolveBulkInsertStrategy(knex: Knex): IBulkInsertStrategy<Knex>
 
 `KnexRepository.bulkInsert()` resolves automatically; override via `IKnexRepositoryConfig.bulkInsertStrategy`.
 
-**Transaction semantics** — inside `scope.transaction()` knex hands the strategy the transaction's *pinned* connection (`acquireConnection()` returns that single connection; `releaseConnection()` is a no-op), so `COPY` / `BulkLoad` run on the transaction's own session and commit/roll back **atomically** with it — there is no separate auto-committing connection. Caveat: a transaction pins one connection, so never run `bulkInsert()` concurrently with other repo calls in the same transaction (await sequentially) — concurrent use corrupts the wire protocol. MSSQL: a failed `BulkLoad` closes (poisons) a *pooled* connection so the pool drops it, but a *transaction-pinned* connection is left open for the transaction's rollback to clean up.
+**Transaction semantics** — inside `scope.transaction()` knex hands the strategy the transaction's *pinned* connection (`acquireConnection()` returns that single connection; `releaseConnection()` is a no-op), so `COPY` / `BulkLoad` run on the transaction's own session and commit/roll back **atomically** with it — there is no separate auto-committing connection. A `bulkInsert()` error after its first row was read (input stream, hook or mapper on a later row, strategy) makes the transaction rollback-only; an error before anything is sent does not. Caveat: a transaction pins one connection, so never run `bulkInsert()` concurrently with other repo calls in the same transaction (await sequentially) — concurrent use corrupts the wire protocol. MSSQL: a failed `BulkLoad` closes (poisons) a *pooled* connection so the pool drops it, but a *transaction-pinned* connection is left open for the transaction's rollback to clean up.
 
 ### 3.2 MikroRepository side (`IMikroBulkInsertStrategy`)
 
@@ -293,7 +323,7 @@ Selection rules:
 
 `detectKyselyDialect(kysely)` is exported separately if you need just the dialect; it reads `kysely.getExecutor().adapter.constructor.name`.
 
-**Transaction semantics** — `PostgresCopyBulkInsertStrategy` and `MssqlBulkLoadBulkInsertStrategy` cannot run inside a MikroORM transaction (Kysely owns the transactional connection and won't release it externally). When `ctx.isInTransaction` is true they transparently fall back to `KyselyChunkedBulkInsertStrategy`, which IS in the transaction, so commit/rollback still work — just slower than the native path. Pass `fallbackInTransaction: false` to the strategy options to throw instead.
+**Transaction semantics** — `PostgresCopyBulkInsertStrategy` and `MssqlBulkLoadBulkInsertStrategy` cannot run inside a MikroORM transaction (Kysely owns the transactional connection and won't release it externally). When `ctx.isInTransaction` is true (`MikroRepository` sets it from `em.isInTransaction()`, so inside `scope.transaction()` or any MikroORM transaction the repository's EntityManager is in) they transparently fall back to `KyselyChunkedBulkInsertStrategy`, which IS in the transaction, so commit/rollback still work — just slower than the native path. Pass `fallbackInTransaction: false` to the strategy options to throw instead. A `bulkInsert()` error inside a transaction after its first row was read (input stream, hook or mapper on a later row, strategy) makes the transaction rollback-only; an error before anything is sent does not.
 
 ### PostgresCopyBulkInsertStrategy
 
@@ -526,7 +556,7 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 | Dependency | Required for |
 |---|---|
 | `@cleverjs/condition-builder` | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
-| `@mikro-orm/core` (v7+) | `MikroRepository`, `MikroConnectionScope` |
+| `@mikro-orm/core` (`^7.2.13`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (>=0.27) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |
 | `knex` | `KnexRepository`, `KnexConnectionScope`, knex-side bulk insert strategies |

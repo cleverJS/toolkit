@@ -1,6 +1,6 @@
 {
   "name": "@cleverjs/toolkit",
-  "version": "3.1.1",
+  "version": "4.0.0",
   "description": "TypeScript toolkit with utilities, helpers, and MikroORM repository patterns for building applications",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
@@ -85,7 +85,7 @@
   "type": "commonjs",
   "peerDependencies": {
     "@cleverjs/condition-builder": "^1.1.0 || ^2.0.0",
-    "@mikro-orm/core": "^7.0.0",
+    "@mikro-orm/core": "^7.2.13",
     "knex": "^3.0.0",
     "kysely": ">=0.27.0",
     "pg": "^8.0.0",
