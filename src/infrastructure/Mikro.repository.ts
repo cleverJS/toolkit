@@ -305,7 +305,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       () =>
         strategy.execute({
           kysely: this.getKysely(),
-          isInTransaction: this.scope.isInTransaction(),
+          isInTransaction: this.em.isInTransaction(),
           table: this.getTable(),
           stream: entityStream,
           objectToDBmapping,

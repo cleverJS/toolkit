@@ -110,7 +110,7 @@ export class MssqlBulkLoadBulkInsertStrategy implements IMikroBulkInsertStrategy
       if (!this.fallbackInTransaction) {
         throw new Error(
           `${STRATEGY_NAME}: BulkLoad cannot run inside a MikroORM transaction (Kysely owns the connection). ` +
-            'Enable `fallbackInTransaction` (default) or invoke `bulkInsert` outside `scope.transaction()`.'
+            'Enable `fallbackInTransaction` (default) or invoke `bulkInsert` outside any MikroORM transaction, `scope.transaction()` included.'
         )
       }
       return this.fallback.execute(ctx)
