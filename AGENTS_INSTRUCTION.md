@@ -10,7 +10,7 @@ TypeScript library: generic Repository pattern, bulk insert strategies, connecti
 
 ```ts
 // Engine-agnostic core: interfaces, mappers, utilities, IBulkInsertStrategy contract
-import { IRepository, IConnectionScope, TransactionRolledBackError, FieldMapper, IdentityMapper, Paginator, ... } from '@cleverjs/toolkit'
+import { IRepository, IConnectionScope, ITransactionLock, TransactionRolledBackError, LockNotGrantedError, FieldMapper, IdentityMapper, Paginator, ... } from '@cleverjs/toolkit'
 
 // Knex-backed repository, scope, and bulk insert strategies (no load-time peers; drivers loaded on use)
 import { KnexRepository, KnexConnectionScope, resolveBulkInsertStrategy, ... } from '@cleverjs/toolkit/knex'
@@ -23,6 +23,8 @@ import { removeNullish, removeUndefined, ... } from '@cleverjs/toolkit/objects'
 ```
 
 > Engine-bound symbols (`KnexRepository`, `MikroRepository`, `KnexConnectionScope`, `MikroConnectionScope`, all concrete bulk-insert strategies) are **not** exported from the root barrel `@cleverjs/toolkit` — import from `/knex` or `/mikro` subpath so peers stay optional.
+
+> CommonJS package. Named imports from ES modules work since 4.1 (`pnpm check:esm` guards it). `@cleverjs/condition-builder` 2.0.0 does not have this yet: from an ES module use its default import.
 
 ---
 
@@ -224,23 +226,46 @@ interface IConnectionScope<TConnection = unknown> {
 | `MikroConnectionScope` | `EntityManager` | `@mikro-orm/core` |
 | `KnexConnectionScope` | `Knex` | `knex` |
 
-**Rollback-only (4.0).** A transaction becomes *rollback-only* when a repository call in it fails with a database error: it can then only roll back. Each `scope.transaction()` call, nested ones included, is its own transaction for this; a call affects the innermost one it runs in. Applies to `MikroConnectionScope` + `MikroRepository` and `KnexConnectionScope` + `KnexRepository`, every repository method including `stream()` and `bulkInsert()`:
+**Rollback-only (4.0).** A transaction becomes *rollback-only* when a repository call in it fails with a database error, or when `scope.lock()` fails: it can then only roll back. Each `scope.transaction()` call, nested ones included, is its own transaction for this; a call affects the innermost one it runs in. Applies to `MikroConnectionScope` + `MikroRepository` and `KnexConnectionScope` + `KnexRepository`, every repository method including `stream()` and `bulkInsert()`:
 
 - The callback throws → rollback, the same error is rethrown.
 - A repository call fails with a database error → its error reaches the caller unchanged, and the innermost transaction becomes rollback-only. Which errors count: MikroORM, all methods but `stream()` / `bulkInsert()`: `DriverException`. Knex, same methods: any error of a query the repository sent, including knex pre-send errors such as `Undefined binding(s)`. `stream()`: any error of its query while rows are read (not the row mapper). `bulkInsert()`: any error once rows are being sent (input stream after its first row, hook or mapper on a later row, the strategy); an error before anything is sent (input stream failing on its first row, hook or mapper on the first row) does not count. Toolkit errors that send nothing (`Entity to update not found`) and mapper / hook errors elsewhere do not count.
-- Any later call in a rollback-only transaction, a nested `transaction()` included, throws `TransactionRolledBackError` at once and sends nothing (`stream()` throws when called). Calls already running (`Promise.all`) are not stopped.
-- The callback caught the error and returned → nothing is committed; `transaction()` throws `TransactionRolledBackError` with the first error as `cause`. `cause` is a `DriverException` for MikroORM em-based methods, the raw driver / input / strategy error for `stream()`, `bulkInsert()` and all Knex methods.
+- Any later call in a rollback-only transaction, `lock()` and a nested `transaction()` included, throws `TransactionRolledBackError` at once and sends nothing (`stream()` throws when called). Calls already running (`Promise.all`) are not stopped.
+- The callback caught the error and returned → nothing is committed; `transaction()` throws `TransactionRolledBackError` with the first error as `cause`. `cause` is a `DriverException` for MikroORM em-based methods, the raw driver / input / strategy error for `stream()`, `bulkInsert()` and all Knex methods; for `lock()`, a `LockNotGrantedError` when it was refused, else the raw driver error.
 - A failed nested transaction (savepoint) does not make the outer one rollback-only. On SQL Server the scope then checks `select @@trancount`; 0 (or a failed check) makes the outer one rollback-only too (1205, 245, 3998 end the whole transaction).
 - Not covered: raw queries (`scope.getConnection()`, `em.execute()`, `getKysely()`; sent even in a rollback-only transaction), queries a repository subclass sends itself, a transaction the toolkit did not open: a custom `IConnectionScope` with its own transaction, or `orm.em.transactional()` called directly (Mikro calls, `bulkInsert()` included, run in it, but no rollback-only, no stream read-to-end, no SQL Server check). `knex.transaction()` called directly: every `KnexRepository` call runs outside it (`KnexConnectionScope` returns the base knex), as in 3.x.
 
 Rules for code inside `scope.transaction()` (details and examples: README, "Connection Scope (Transactions)"):
 
 - Let a database error propagate or rethrow it; to go on after an error, run the step in a nested `scope.transaction()` and catch outside it.
-- No parallel repository calls (`Promise.all` / `allSettled` / `any` / `race`). Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
+- No parallel repository or `lock()` calls (`Promise.all` / `allSettled` / `any` / `race`). Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
 - Do not call other methods of the same transaction while a `stream()` is being read (hangs on large results). A stream stopped early is read to the end before the next call and the commit; a never-read stream only at the commit.
-- Retry deadlocks and serialization failures by running the outermost transaction again; match `code` `40001` / `40P01` or `number` `1205` on the error and its `cause`; build the written data again on each attempt.
+- Retry deadlocks and serialization failures by running the outermost transaction again; match `code` `40001` / `40P01` or `number` `1205` on the error and its `cause`, or a `LockNotGrantedError` with `reason: 'deadlock'`; build the written data again on each attempt.
 - Do HTTP calls, e-mails and queue messages after the transaction resolved.
 - SQL Server: keep XACT_ABORT OFF; set session options through the driver options (`driverOptions`), never with a `SET` query.
+
+**Named lock (4.1).** Both scopes implement `ITransactionLock`, on PostgreSQL and SQL Server only (other databases: throws). Use it for "read, decide, write" that a unique index cannot protect.
+
+```ts
+interface ITransactionLock {
+  lock(name: string, options: { waitMs: number; mode?: 'exclusive' | 'shared' }): Promise<void>
+}
+
+await scope.transaction(async () => {
+  await scope.lock(`team_owners:${teamId}`, { waitMs: 5000 }) // before the first read it protects
+  // read, decide, write
+})
+```
+
+- Held until the outermost transaction ends, or until the nested transaction that took it rolls back. No `unlock()`. Outside `scope.transaction()` it throws.
+- `waitMs`: integer, 0 = do not wait. `mode`: default `'exclusive'`. `name`: 1 to 255 characters, compared exactly. Do not go from shared to exclusive on one lock in a transaction (deadlock).
+- Not granted → `LockNotGrantedError` (`lockName`, `reason: 'timeout' | 'deadlock'`; `'deadlock'` only on SQL Server, PostgreSQL raises `40P01`). Other database errors arrive unchanged.
+- Any error of `lock()` makes the transaction rollback-only. To retry or go on without the lock: `await scope.transaction(() => scope.lock(...))` nested, catch outside it; the lock survives the nested commit.
+- PostgreSQL: throws in `repeatable read` and `serializable` (reads after the wait would be stale). SQL Server: all levels. Keep `waitMs` below the driver's request timeout (SQL Server) and `statement_timeout` (PostgreSQL).
+- Several locks: one fixed order, one after another.
+- `lock()` is not in `IConnectionScope`: type the scope as `IConnectionScope & ITransactionLock`; a custom scope delegates to the scope that opened the transaction.
+
+**Complex reads** (joins, grouping, window functions): a class that takes `IConnectionScope<EntityManager>`, with `EntityManager` from the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`), and builds the query on `scope.getConnection().getKysely<IDatabase>()` in each call, so it runs in the open transaction. Apply a `Condition` with `registry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY).serialize(condition)(query)`. Creating the scope needs `new MikroConnectionScope(orm.em) as unknown as IConnectionScope<EntityManager> & ITransactionLock`. Example: README, "Complex reads".
 
 ---
 
