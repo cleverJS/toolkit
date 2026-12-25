@@ -23,7 +23,7 @@ import { peekAndReplayStream } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
-import { IMikroBulkInsertStrategy, KyselyChunkedBulkInsertStrategy } from './bulk-insert/mikro'
+import { detectKyselyDialect, IMikroBulkInsertStrategy, KyselyChunkedBulkInsertStrategy } from './bulk-insert/mikro'
 import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
@@ -246,8 +246,12 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
 
     if (paginator) {
-      if (paginator.getLimit()) qb = qb.limit(paginator.getLimit())
-      if (paginator.getOffset()) qb = qb.offset(paginator.getOffset())
+      if (detectKyselyDialect(kysely) === 'mssql') {
+        qb = qb.offset(paginator.getOffset()).fetch(paginator.getLimit())
+      } else {
+        if (paginator.getLimit()) qb = qb.limit(paginator.getLimit())
+        if (paginator.getOffset()) qb = qb.offset(paginator.getOffset())
+      }
     }
 
     if (condition) {
