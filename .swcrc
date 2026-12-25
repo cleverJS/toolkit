@@ -5,7 +5,8 @@
   "module": {
     "type": "commonjs",
     "strict": true,
-    "noInterop": false
+    "noInterop": false,
+    "exportInteropAnnotation": true
   },
   "jsc": {
     "parser": {
@@ -17,13 +18,7 @@
       "decoratorMetadata": false,
       "legacyDecorator": false
     },
-    "target": "es2022",
-    "minify": {
-      "compress": {
-        "unused": true
-      },
-      "mangle": false
-    }
+    "target": "es2022"
   },
   "minify": false
 }

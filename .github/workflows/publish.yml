@@ -91,6 +91,8 @@ jobs:
         run: pnpm run build
       - name: Verify optional peer dependency contract
         run: pnpm run check:peers
+      - name: Verify named imports from ESM
+        run: pnpm run check:esm
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:

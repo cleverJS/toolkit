@@ -1,6 +1,6 @@
 {
   "name": "@cleverjs/toolkit",
-  "version": "4.0.0",
+  "version": "4.1.0",
   "description": "TypeScript toolkit with utilities, helpers, and MikroORM repository patterns for building applications",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
@@ -9,6 +9,7 @@
     "prebuild": "pnpm clean",
     "clean": "rm -rf dist tsconfig.build.tsbuildinfo",
     "check:peers": "node scripts/check-optional-peers.js",
+    "check:esm": "node scripts/check-esm-exports.mjs",
     "prepublishOnly": "npm run build",
     "tests": "vitest --config vitest.config.ts",
     "test-coverage": "vitest run --coverage --config vitest.config.ts"
