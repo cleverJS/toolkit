@@ -1,14 +1,7 @@
 import { Pool } from 'pg'
-import { Connection } from 'tedious'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import {
-  IMikroBulkInsertStrategy,
-  ITediousConnection,
-  ITediousConnectionFactory,
-  MssqlBulkLoadBulkInsertStrategy,
-  PostgresCopyBulkInsertStrategy,
-} from '../../src/mikro'
+import { IMikroBulkInsertStrategy, ITediousConnectionFactory, MssqlBulkLoadBulkInsertStrategy, PostgresCopyBulkInsertStrategy } from '../../src/mikro'
 
 import {
   closeLedger,
@@ -23,6 +16,7 @@ import {
   seedLedger,
   TDatabase,
 } from './support/ledger'
+import { openTediousConnection } from './support/tediousConnection'
 
 interface IDirectStrategy {
   strategy(fallbackInTransaction: boolean): IMikroBulkInsertStrategy
@@ -41,22 +35,6 @@ function copyThroughOwnPool(): IDirectStrategy {
     strategy: (fallbackInTransaction) => new PostgresCopyBulkInsertStrategy({ pool, fallbackInTransaction }),
     close: () => pool.end(),
   }
-}
-
-function openTediousConnection(): Promise<ITediousConnection> {
-  const connection = new Connection({
-    server: process.env.MSSQL_HOST ?? 'localhost',
-    authentication: { type: 'default', options: { userName: process.env.MSSQL_USER || 'sa', password: process.env.MSSQL_PASSWORD } },
-    options: {
-      port: parseInt(process.env.MSSQL_PORT || '1433'),
-      database: process.env.MSSQL_DB || 'test_db',
-      trustServerCertificate: true,
-      encrypt: false,
-    },
-  })
-  return new Promise((resolve, reject) => {
-    connection.connect((error) => (error ? reject(error) : resolve(connection)))
-  })
 }
 
 function bulkLoadThroughOwnConnection(): IDirectStrategy {

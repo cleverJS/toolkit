@@ -9,6 +9,10 @@ import { IMssqlColumnDescriptor, IMssqlSchemaInspector, MssqlSchemaInspector } f
 
 const STRATEGY_NAME = 'MssqlBulkInsertStrategy'
 
+interface IKnexPooledConnection extends ITediousConnection {
+  __knex__disposed?: unknown
+}
+
 export interface IMssqlBulkInsertStrategyOptions {
   /**
    * BulkLoad request timeout in ms. `0` (tedious default) falls back to the
@@ -71,12 +75,13 @@ export interface IMssqlBulkInsertStrategyOptions {
  *
  * Caveat: when BulkLoad rejects, the tedious connection may be left in an
  * indeterminate TDS state (mid-token-stream on socket reset). To avoid
- * handing a poisoned connection back to the pool, the strategy closes the
- * connection on error before releasing it; the pool's validator then drops
- * the closed entry on next acquire. The one exception is the transaction-pinned
- * connection above: it belongs to the surrounding transaction, so the strategy
- * leaves it open on error and lets the transaction's rollback clean up — closing
- * it would tear down the transaction's connection and break knex's own rollback.
+ * handing a poisoned connection to the next caller, the strategy marks it as
+ * disposed for knex and closes it on error before releasing it; the pool's
+ * validator then drops the marked entry on next acquire. The one exception is
+ * the transaction-pinned connection above: it belongs to the surrounding
+ * transaction, so the strategy leaves it open on error and lets the
+ * transaction's rollback clean up — closing it would tear down the
+ * transaction's connection and break knex's own rollback.
  */
 export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
   private readonly schemaCache = new Map<string, IMssqlColumnDescriptor[]>()
@@ -182,8 +187,10 @@ export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
 
   /**
    * Close the tedious connection so the next caller doesn't reuse a
-   * connection that may be mid-token-stream. The pool's validator detects
-   * the closed socket and drops the entry.
+   * connection that may be mid-token-stream. The pool's validator reads
+   * `__knex__disposed`, the mark knex itself sets once a connection has ended,
+   * and drops the entry. Knex sets it only after `close()` has returned, which
+   * is too late for a caller that is already waiting.
    *
    * Also invokes the caller's `onError` hook so app-level "poison tracking"
    * (e.g. the consumer's own pool-instrumentation) can run.
@@ -194,6 +201,7 @@ export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
     } catch {
       // The hook is best-effort — never let it shadow the original error.
     }
+    ;(connection as IKnexPooledConnection).__knex__disposed = 'closed after a failed bulk insert'
     try {
       connection.close?.()
     } catch {

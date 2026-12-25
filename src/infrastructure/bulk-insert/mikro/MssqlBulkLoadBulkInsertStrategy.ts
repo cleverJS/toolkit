@@ -145,10 +145,10 @@ export class MssqlBulkLoadBulkInsertStrategy implements IMikroBulkInsertStrategy
     }
 
     const connection = await this.options.factory.acquire()
-    this.#assertConnectionUsable(connection)
 
     let bulkLoadError: unknown = null
     try {
+      this.#assertConnectionUsable(connection)
       return await runBulkLoad({
         connection,
         table,
@@ -164,7 +164,11 @@ export class MssqlBulkLoadBulkInsertStrategy implements IMikroBulkInsertStrategy
     } finally {
       // Hand the error back so the factory can poison/drop the connection rather
       // than return a possibly-broken socket to its pool.
-      await this.options.factory.release(connection, bulkLoadError)
+      try {
+        await this.options.factory.release(connection, bulkLoadError)
+      } catch {
+        // best-effort — release errors should not mask the result or the first error
+      }
     }
   }
 
