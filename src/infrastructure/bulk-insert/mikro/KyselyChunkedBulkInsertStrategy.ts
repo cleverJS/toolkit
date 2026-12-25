@@ -1,3 +1,6 @@
+import { maxRowsPerInsert } from '../shared/insertLimits'
+
+import { detectKyselyDialect } from './detectKyselyDialect'
 import { IMikroBulkInsertContext, IMikroBulkInsertStrategy } from './IMikroBulkInsertStrategy'
 
 const DEFAULT_BATCH_SIZE = 1000
@@ -8,8 +11,9 @@ const DEFAULT_BATCH_SIZE = 1000
  * Participates in MikroORM transactions because Kysely is bound to the current
  * scope (transactional when inside `scope.transaction()`).
  *
- * Performance: O(rows / batchSize) round-trips. Adequate for tens of thousands
- * of rows; use `PostgresCopyBulkInsertStrategy` for millions.
+ * Performance: O(rows / batchSize) round-trips; `batchSize` is lowered when the
+ * columns would exceed what one statement of the database takes. Adequate for
+ * tens of thousands of rows; use `PostgresCopyBulkInsertStrategy` for millions.
  */
 export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy {
   private readonly batchSize: number
@@ -24,6 +28,7 @@ export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy
   public async execute(ctx: IMikroBulkInsertContext): Promise<number> {
     const { kysely, table, stream, objectToDBmapping } = ctx
     const objectKeys = Object.keys(objectToDBmapping)
+    const batchSize = Math.min(this.batchSize, maxRowsPerInsert(detectKyselyDialect(kysely), objectKeys.length))
 
     let total = 0
     let batch: Record<string, unknown>[] = []
@@ -47,7 +52,7 @@ export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy
       }
       batch.push(row)
 
-      if (batch.length >= this.batchSize) {
+      if (batch.length >= batchSize) {
         await flush()
       }
     }

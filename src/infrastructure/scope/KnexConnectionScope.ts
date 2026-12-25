@@ -1,6 +1,8 @@
 import type { Knex } from 'knex'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import { knexDialectOf } from '../knexDialect'
+
 import { IConnectionScope, TransactionOptions } from './IConnectionScope'
 import { ITransactionLock } from './ITransactionLock'
 import { KnexTransactionLevel } from './KnexTransactionLevel'
@@ -31,7 +33,7 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
         options?.isolationLevel ? { isolationLevel: options.isolationLevel } : undefined
       )
     } catch (error) {
-      if (outer && outerLevel && KnexConnectionScope.#dialectOf(outer) === 'mssql') {
+      if (outer && outerLevel && knexDialectOf(outer) === 'mssql') {
         await outerLevel.failIfServerEndedTransaction(() => KnexConnectionScope.#isTransactionOpen(outer), error)
       }
       throw error
@@ -47,17 +49,13 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
     return (
       level && {
         level,
-        dialect: () => String(KnexConnectionScope.#dialectOf(transaction)),
+        dialect: () => knexDialectOf(transaction),
         query: async (sql, params) => {
           const result = await transaction.raw<TRows | { rows: TRows }>(sql, params as Knex.RawBinding[])
           return Array.isArray(result) ? result : result.rows
         },
       }
     )
-  }
-
-  static #dialectOf(connection: Knex): unknown {
-    return (connection.client as { dialect?: unknown } | undefined)?.dialect
   }
 
   static async #isTransactionOpen(transaction: Knex.Transaction): Promise<boolean> {

@@ -8,7 +8,9 @@ import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
 import { IBulkInsertStrategy, resolveBulkInsertStrategy } from './bulk-insert'
+import { maxRowsPerInsert, MSSQL_LIMITS } from './bulk-insert/shared/insertLimits'
 import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
+import { knexDialectOf } from './knexDialect'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
 import { KnexTransactionLevel } from './scope/KnexTransactionLevel'
@@ -213,7 +215,8 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
       ? items.map((i) => this.config.hooks!.beforeInsert!(i as DomainEntity) as Omit<DomainEntity, TPrimaryKey>)
       : items
     const entities = processed.map((i) => this.mapper.toEntity(i as DomainEntity) as Record<string, unknown>)
-    const result = await this.#send(this.knex(this.config.table).insert(entities).returning('*'))
+    const insert = this.knex(this.config.table).insert(entities).returning('*')
+    const result: unknown = await (this.#fitsOneStatement(insert, entities.length) ? this.#send(insert) : this.#insertInParts(entities))
 
     return result as R
   }
@@ -292,6 +295,23 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
 
   async #send<T>(query: PromiseLike<T>): Promise<T> {
     return KnexRepository.#reportingFailure(await this.#admitCall(), () => query)
+  }
+
+  #fitsOneStatement(insert: Knex.QueryBuilder, rows: number): boolean {
+    if (knexDialectOf(this.knex) !== 'mssql') {
+      return true
+    }
+    return rows <= MSSQL_LIMITS.rows && insert.toSQL().bindings.length <= MSSQL_LIMITS.parameters
+  }
+
+  async #insertInParts(entities: Record<string, unknown>[]): Promise<unknown> {
+    const level = await this.#admitCall()
+    const columns = new Set(entities.flatMap((entity) => Object.keys(entity)))
+    const partSize = maxRowsPerInsert('mssql', columns.size)
+    return KnexRepository.#reportingFailure(level, () => {
+      const insert = this.knex.batchInsert(this.config.table, entities, partSize).returning('*')
+      return level ? insert.transacting(this.knex as Knex.Transaction) : insert
+    })
   }
 
   static async #reportingFailure<T>(level: KnexTransactionLevel | undefined, call: () => PromiseLike<T>): Promise<T> {
