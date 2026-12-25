@@ -33,7 +33,7 @@ jobs:
       contents: read
       packages: read
     env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     services:
       postgres:
         image: postgres:18-alpine
@@ -108,7 +108,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       NODE_ENV: production
     steps:
       - uses: actions/checkout@v4
