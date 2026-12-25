@@ -11,6 +11,7 @@ import { IBulkInsertStrategy, resolveBulkInsertStrategy } from './bulk-insert'
 import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
+import { KnexTransactionLevel } from './scope/KnexTransactionLevel'
 import { IFindAll, IFindAllWithSelect } from './types'
 
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/
@@ -50,14 +51,14 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
   public async count(condition?: Condition): Promise<number> {
     const qb = this.knex(this.config.table).count('* as count')
     this.#applyCondition(qb, condition)
-    const result = await qb.first()
+    const result: unknown = await this.#send(qb.first())
     return Number((result as Record<string, unknown>)?.count ?? 0)
   }
 
   public async delete(condition: Condition): Promise<number> {
     const qb = this.knex(this.config.table).delete()
     this.#applyCondition(qb, condition)
-    return qb
+    return this.#send(qb)
   }
 
   public async deleteById(id: TPrimaryKeyPayload): Promise<number> {
@@ -77,7 +78,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     this.#applySort(qb, sort)
     this.#applyPaginator(qb, paginator)
 
-    const items = await qb
+    const items = await this.#send(qb)
     return (items as DBEntity[]).map((i) => this.mapper.toDomain(i))
   }
 
@@ -96,7 +97,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     this.#applySort(qb, sort)
     this.#applyPaginator(qb, paginator)
 
-    const items = await qb
+    const items = await this.#send(qb)
     return items as R[]
   }
 
@@ -116,9 +117,11 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
   public async insert(data: Omit<DomainEntity, TPrimaryKey>): Promise<DomainEntity> {
     const processed = this.config.hooks?.beforeInsert?.(data as DomainEntity) ?? data
     const entity = this.mapper.toEntity(processed as DomainEntity)
-    const result: unknown = await this.knex(this.config.table)
-      .insert(entity as Record<string, unknown>)
-      .returning('*')
+    const result: unknown = await this.#send(
+      this.knex(this.config.table)
+        .insert(entity as Record<string, unknown>)
+        .returning('*')
+    )
 
     const returned: unknown = Array.isArray(result) ? result[0] : result
     if (isRowObject(returned)) {
@@ -146,7 +149,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     this.#applyCondition(qb, condition)
     qb.limit(2)
 
-    const items = await qb
+    const items = await this.#send(qb)
 
     if (!items.length) {
       throw new Error('Entity to update not found')
@@ -159,7 +162,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     const item = items[0] as DBEntity
     const primaryCondition = this.#buildPrimaryCondition(item)
 
-    const updateResult: unknown = await this.knex(this.config.table).update(cleanedEntity).where(primaryCondition).returning('*')
+    const updateResult: unknown = await this.#send(this.knex(this.config.table).update(cleanedEntity).where(primaryCondition).returning('*'))
 
     const returned: unknown = Array.isArray(updateResult) ? updateResult[0] : undefined
     if (isRowObject(returned)) {
@@ -173,7 +176,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     // reports 0 affected rows for a no-op update of identical values). Run
     // updateOne inside scope.transaction() if the race itself must be
     // prevented rather than detected.
-    const rows = await this.knex(this.config.table).select('*').where(primaryCondition)
+    const rows = await this.#send(this.knex(this.config.table).select('*').where(primaryCondition))
     if (!rows.length) {
       throw new Error('Entity to update was deleted concurrently')
     }
@@ -198,7 +201,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
 
     const qb = this.knex(this.config.table).update(cleanedEntity)
     this.#applyCondition(qb, condition)
-    return qb
+    return this.#send(qb)
   }
 
   public async insertMany<R = unknown[]>(items: Omit<DomainEntity, TPrimaryKey>[]): Promise<R> {
@@ -210,7 +213,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
       ? items.map((i) => this.config.hooks!.beforeInsert!(i as DomainEntity) as Omit<DomainEntity, TPrimaryKey>)
       : items
     const entities = processed.map((i) => this.mapper.toEntity(i as DomainEntity) as Record<string, unknown>)
-    const result = await this.knex(this.config.table).insert(entities).returning('*')
+    const result = await this.#send(this.knex(this.config.table).insert(entities).returning('*'))
 
     return result as R
   }
@@ -232,16 +235,24 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     this.#applySort(qb, sort)
     this.#applyCondition(qb, condition)
 
+    const level = KnexTransactionLevel.of(this.knex)
+    level?.refuseCallIfFailed()
+    const passThrough = new PassThrough({ objectMode: true })
     const transformToDomain = this.#createDomainTransform()
     // pipeline (unlike .pipe) propagates source errors to the destination and
     // destroys both streams, so consumers see the failure instead of the
     // process crashing on an unhandled 'error' event.
-    return pipeline(qb.stream(), transformToDomain, () => {
+    pipeline(passThrough, transformToDomain, () => {
       // Errors surface on the destroyed destination stream; nothing to do here.
-    }) as PassThrough & AsyncIterable<R>
+    })
+
+    KnexTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain)
+
+    return transformToDomain
   }
 
   public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+    const level = await this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough
 
@@ -265,10 +276,31 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     const entityStream = this.#createEntityStream(replayStream)
 
     const strategy = this.config.bulkInsertStrategy ?? (this.#resolvedBulkInsertStrategy ??= resolveBulkInsertStrategy(this.knex))
-    return strategy.execute(this.knex, entityStream, {
-      table: this.config.table,
-      objectToDBmapping: mapping,
-    })
+    return KnexRepository.#reportingFailure(level, () =>
+      strategy.execute(this.knex, entityStream, {
+        table: this.config.table,
+        objectToDBmapping: mapping,
+      })
+    )
+  }
+
+  async #admitCall(): Promise<KnexTransactionLevel | undefined> {
+    const level = KnexTransactionLevel.of(this.knex)
+    await level?.admitCall()
+    return level
+  }
+
+  async #send<T>(query: PromiseLike<T>): Promise<T> {
+    return KnexRepository.#reportingFailure(await this.#admitCall(), () => query)
+  }
+
+  static async #reportingFailure<T>(level: KnexTransactionLevel | undefined, call: () => PromiseLike<T>): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      level?.fail(error)
+      throw error
+    }
   }
 
   #mapField(field: string): string {
@@ -343,7 +375,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
 
   async #refetchInserted(entity: Record<string, unknown>, returned: unknown): Promise<DomainEntity> {
     const lookup = this.#buildInsertLookup(entity, returned)
-    const rows = await this.knex(this.config.table).select('*').where(lookup)
+    const rows = await this.#send(this.knex(this.config.table).select('*').where(lookup))
 
     if (!rows.length) {
       throw new Error(`KnexRepository.insert: inserted row not found on re-fetch by ${JSON.stringify(lookup)}`)

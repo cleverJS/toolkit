@@ -1,5 +1,18 @@
 import { AdapterType, Condition, ConditionAdapterRegistry, KyselyConditionApplier } from '@cleverjs/condition-builder'
-import { BaseEntity, EntityDTO, EntityManager, EntityName, EntityRepository, FilterQuery, FromEntityType } from '@mikro-orm/core'
+import {
+  BaseEntity,
+  EntityClass,
+  EntityDTO,
+  EntityManager,
+  EntityName,
+  EntityRepository,
+  FilterQuery,
+  FromEntityType,
+  Primary,
+  Reference,
+  Utils,
+  wrap,
+} from '@mikro-orm/core'
 import type { FindAllOptions } from '@mikro-orm/core/drivers/IDatabaseDriver'
 import type { EntityData } from '@mikro-orm/core/typings'
 import type { Kysely, SelectQueryBuilder } from 'kysely'
@@ -14,6 +27,7 @@ import { IMikroBulkInsertStrategy, KyselyChunkedBulkInsertStrategy } from './bul
 import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
+import { MikroTransactionLevel } from './scope/MikroTransactionLevel'
 import { IFindAll, IFindAllWithSelect } from './types'
 
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/
@@ -54,18 +68,14 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return this.scope.getConnection()
   }
 
-  private get repository(): EntityRepository<DBEntity> {
-    return this.em.getRepository(this.config.entityClass)
-  }
-
   public async count(condition?: Condition): Promise<number> {
     const filter = this.#serializeCondition(condition)
-    return this.repository.count(filter)
+    return this.#inOwnFork((repository) => repository.count(filter))
   }
 
   public async delete(condition: Condition): Promise<number> {
     const filter = this.#serializeCondition(condition)
-    return this.repository.nativeDelete(filter)
+    return this.#inOwnFork((repository) => repository.nativeDelete(filter))
   }
 
   public async deleteById(id: TPrimaryKeyPayload): Promise<number> {
@@ -82,7 +92,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const filter = this.#serializeCondition(condition)
     const options = this.#buildFindOptions(filter, sort, paginator)
 
-    const items = await this.repository.findAll(options as any)
+    const items = await this.#inOwnFork((repository) => repository.findAll(options as any))
 
     return items.map((i) => this.mapper.toDomain(i as DBEntity))
   }
@@ -99,7 +109,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const options = this.#buildFindOptions(filter, sort, paginator)
     options.fields = mappedSelect as unknown as FindAllOptions<DBEntity>['fields']
 
-    const items = await this.repository.findAll(options as any)
+    const items = await this.#inOwnFork((repository) => repository.findAll(options as any))
 
     return items as unknown as R[]
   }
@@ -120,9 +130,12 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
 
   public async insert(data: Omit<DomainEntity, TPrimaryKey>): Promise<DomainEntity> {
     const processed = this.config.hooks?.beforeInsert?.(data as DomainEntity) ?? data
-    const entity = this.mapper.toEntity(processed as DomainEntity)
-    const nextEntity = this.em.create(this.config.entityClass, entity as never)
-    await this.em.persist(nextEntity).flush()
+    const nextEntity = await this.#inOwnFork(async (_repository, em) => {
+      const entity = this.mapper.toEntity(this.#withOwnReferences(em, processed as DomainEntity))
+      const created = em.create(this.config.entityClass, entity as never)
+      await em.persist(created).flush()
+      return created
+    })
 
     return this.mapper.toDomain(nextEntity)
   }
@@ -139,20 +152,21 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const cleanedEntity = removeUndefined(updateEntity)
     const filter = this.#serializeCondition(condition)
 
-    const items = await this.repository.findAll(this.#buildFindOptions(filter, undefined, undefined, 2) as any)
+    const item = await this.#inOwnFork(async (repository, em) => {
+      const items = await repository.findAll(this.#buildFindOptions(filter, undefined, undefined, 2) as any)
 
-    if (!items.length) {
-      throw new Error('Entity to update not found')
-    }
+      if (!items.length) {
+        throw new Error('Entity to update not found')
+      }
 
-    if (items.length > 1) {
-      throw new Error('Multiple entities found for update')
-    }
+      if (items.length > 1) {
+        throw new Error('Multiple entities found for update')
+      }
 
-    const item = items[0]
-
-    item.assign(cleanedEntity)
-    await this.em.flush()
+      items[0].assign(this.#withOwnReferences(em, cleanedEntity))
+      await em.flush()
+      return items[0]
+    })
 
     return this.mapper.toDomain(item)
   }
@@ -173,7 +187,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const cleanedEntity = removeUndefined(updateEntity)
     const filter = this.#serializeCondition(condition)
 
-    return await this.repository.nativeUpdate(filter, cleanedEntity)
+    return this.#inOwnFork((repository) => repository.nativeUpdate(filter, cleanedEntity))
   }
 
   public async insertMany<R = PrimaryKey[]>(items: Omit<DomainEntity, TPrimaryKey>[]): Promise<R> {
@@ -184,10 +198,11 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const processed = this.config.hooks?.beforeInsert
       ? items.map((i) => this.config.hooks!.beforeInsert!(i as DomainEntity) as Omit<DomainEntity, TPrimaryKey>)
       : items
-    const entities = processed.map((i) => this.mapper.toEntity(i as DomainEntity))
     // MikroORM's insertMany() requires MikroEntity[] or RequiredEntityData[], but our mapper returns Partial<EntityDTO>[]
     // We use type assertion because at runtime the mapper provides the correct structure
-    const nextEntities = await this.repository.insertMany(entities)
+    const nextEntities = await this.#inOwnFork((repository, em) =>
+      repository.insertMany(processed.map((i) => this.mapper.toEntity(this.#withOwnReferences(em, i as DomainEntity))))
+    )
 
     if (!nextEntities.length) {
       return [] as R
@@ -203,6 +218,8 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       throw new Error('Sort is required when paginator is used')
     }
 
+    const level = MikroTransactionLevel.of(this.em)
+    level?.refuseCallIfFailed()
     const kysely = this.getKysely()
     const table = this.getTable()
     let qb = kysely.selectFrom(table) as SelectQueryBuilder<any, string, any>
@@ -249,23 +266,13 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       // Errors surface on the destroyed destination stream; nothing to do here.
     })
 
-    void (async () => {
-      try {
-        for await (const row of qb.stream()) {
-          if (!passThrough.write(row)) {
-            await new Promise<void>((resolve) => passThrough.once('drain', resolve))
-          }
-        }
-        passThrough.end()
-      } catch (err) {
-        passThrough.destroy(err as Error)
-      }
-    })()
+    MikroTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain)
 
     return transformToDomain
   }
 
   public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+    const level = await this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough
 
@@ -294,13 +301,17 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
 
     const strategy = this.config.bulkInsertStrategy ?? MikroRepository.#defaultBulkInsertStrategy
 
-    return strategy.execute({
-      kysely: this.getKysely(),
-      isInTransaction: this.scope.isInTransaction(),
-      table: this.getTable(),
-      stream: entityStream,
-      objectToDBmapping,
-    })
+    return MikroRepository.#reportingFailure(
+      () =>
+        strategy.execute({
+          kysely: this.getKysely(),
+          isInTransaction: this.em.isInTransaction(),
+          table: this.getTable(),
+          stream: entityStream,
+          objectToDBmapping,
+        }),
+      (error) => level?.fail(error)
+    )
   }
 
   protected getKysely(): AnyKysely {
@@ -370,6 +381,68 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     if (!SAFE_IDENTIFIER_RE.test(name)) {
       throw new Error(`Invalid ${context} field name: ${name}`)
     }
+  }
+
+  static async #reportingFailure<T>(call: () => Promise<T>, report: (error: unknown) => void): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      report(error)
+      throw error
+    }
+  }
+
+  async #admitCall(): Promise<MikroTransactionLevel | undefined> {
+    const level = MikroTransactionLevel.of(this.em)
+    await level?.admitCall()
+    return level
+  }
+
+  async #inOwnFork<T>(work: (repository: EntityRepository<DBEntity>, em: EntityManager) => Promise<T>): Promise<T> {
+    const level = await this.#admitCall()
+    const em = this.em.fork({ clear: true, keepTransactionContext: true })
+    const result = await MikroRepository.#reportingFailure(
+      () => work(em.getRepository(this.config.entityClass), em),
+      (error) => level?.failOnDatabaseError(error)
+    )
+    if (em.getUnitOfWork(false).getIdentityMap().values().length) {
+      MikroTransactionLevel.of(em)?.adopt(em)
+    }
+    return result
+  }
+
+  #withOwnReferences<T>(em: EntityManager, data: T): T {
+    let changed = false
+    const properties = Object.entries(data as Record<string, unknown>).map(([key, value]): [string, PropertyDescriptor] => {
+      const own = this.#ownValue(em, value)
+      changed ||= own !== value
+      return [key, { value: own, writable: true, enumerable: true, configurable: true }]
+    })
+    const descriptors: PropertyDescriptorMap = Object.fromEntries(properties)
+    return changed ? (Object.create(Object.getPrototypeOf(data) as object | null, descriptors) as T) : data
+  }
+
+  #ownValue(em: EntityManager, value: unknown): unknown {
+    if (!Array.isArray(value) && !Utils.isCollection(value)) {
+      return this.#ownEntity(em, value)
+    }
+    const items: unknown[] = Array.isArray(value) ? value : value.getItems(false)
+    const local = items.map((item) => this.#ownEntity(em, item))
+    return local.some((item, index) => item !== items.at(index)) ? local : value
+  }
+
+  #ownEntity(em: EntityManager, value: unknown): unknown {
+    const wrapped = Reference.isReference(value)
+    const target: unknown = wrapped ? value.unwrap() : value
+    if (!Utils.isEntity<object>(target) || !wrap(target, true).isManaged()) {
+      return value
+    }
+    const meta = em.getMetadata().find(target.constructor as EntityClass<object>)
+    const key: unknown = meta ? Utils.getPrimaryKeyValues(target, meta, true) : null
+    if (!meta || key == null || (Array.isArray(key) && key.some((part) => part == null))) {
+      return value
+    }
+    return em.getReference(meta.class, key as Primary<object>, { wrapped })
   }
 
   // eslint-disable-next-line sonarjs/function-return-type

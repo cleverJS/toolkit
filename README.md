@@ -2,13 +2,15 @@
 
 A TypeScript infrastructure toolkit for building backend applications with swappable repository implementations. Decouple your business logic from any specific ORM or query builder — switch between Knex, MikroORM, Prisma, or anything else without touching your services.
 
+Upgrading from 3.x? Read [Migrating from 3.x to 4.0](#migrating-from-3x-to-40) first.
+
 ## Why
 
 Backend applications accumulate infrastructure concerns that are tedious to build correctly every time: transaction propagation, domain/DB entity mapping, high-volume bulk inserts, paginated listing. This toolkit solves these problems once.
 
 **What you get:**
 
-- **Connection scoping** — `AsyncLocalStorage`-based transaction propagation. No passing `trx` through every function; nested calls automatically become savepoints.
+- **Connection scoping** — `AsyncLocalStorage`-based transaction propagation. No passing `trx` through every function; nested calls automatically become savepoints. A database error caught inside a transaction no longer lets it commit.
 - **Repository + Mapper pattern** — generic CRUD interface (`IRepository`) with clean separation between domain models (camelCase) and database entities (snake_case). Your services depend on the interface, not the ORM.
 - **Swappable implementations** — `KnexRepository` and `MikroRepository` implement the same interface. Switch between Knex, MikroORM, or your own implementation without touching business logic.
 - **Bulk insert strategies** — PostgreSQL `COPY FROM STDIN` and SQL Server `BulkLoad` (TDS BCP) for high-volume loading, batched `INSERT` fallback, extensible per database.
@@ -30,11 +32,13 @@ Every peer dependency except `@cleverjs/condition-builder` is **optional** — i
 pnpm add @cleverjs/condition-builder knex pg
 ```
 
-**For MikroORM repositories (v7+):**
+**For MikroORM repositories (v7.2.13+):**
 
 ```bash
-pnpm add @cleverjs/condition-builder @mikro-orm/core kysely
+pnpm add @cleverjs/condition-builder @mikro-orm/core @mikro-orm/postgresql kysely   # or @mikro-orm/mssql
 ```
+
+The `@mikro-orm/core` peer range is `^7.2.13`. Keep the driver package (`@mikro-orm/postgresql` or `@mikro-orm/mssql`) on the same version as `@mikro-orm/core`. [Migrating from 3.x to 4.0](#raise-mikroorm-and-its-driver-package-to-7213-or-later) says why.
 
 Entities are recommended to be declared via the `defineEntity()` builder from `@mikro-orm/core` — it's the path MikroORM v7 recommends for new projects, needs no `reflect-metadata`, no tsconfig decorator flags, and is fully type-inferred. If you prefer decorators, install `@mikro-orm/decorators` separately and import from `/legacy` (TypeScript experimental, needs `reflect-metadata` + `metadataProvider: ReflectMetadataProvider`) or `/es` (stage-3 standard).
 
@@ -89,7 +93,8 @@ src/
 │   ├── scope/                  # Transaction scoping (AsyncLocalStorage)
 │   │   ├── IConnectionScope.ts
 │   │   ├── KnexConnectionScope.ts
-│   │   └── MikroConnectionScope.ts
+│   │   ├── MikroConnectionScope.ts
+│   │   └── TransactionRolledBackError.ts
 │   ├── mapper/                 # Built-in mapper implementations
 │   │   ├── IdentityMapper.ts
 │   │   ├── FieldMapper.ts
@@ -363,6 +368,26 @@ const UserSchema = defineEntity({
 
 Pass `UserSchema` to `MikroORM.init({ entities: [...] })`. Keep using the class (`UserEntity`) wherever the toolkit asks for `entityClass` or a mapper constructor — `defineEntity({ class })` binds metadata to the class.
 
+### MikroRepository: each call works in its own EntityManager fork
+
+Two terms used below:
+
+- **The request's `EntityManager`** is the `EntityManager` the scope returns outside a transaction: the one `MikroConnectionScope` was built on. With `orm.em` and `RequestContext` (as nest-core wires it), that is the `EntityManager` `RequestContext` gives each request.
+- **A fork** is a new `EntityManager` made with `em.fork()` from that one, with an empty identity map.
+
+Every `MikroRepository` method that goes through MikroORM works in its own fork. `stream()` and `bulkInsert()` run through Kysely and use no fork. Inside `scope.transaction()` the fork keeps the transaction's context, so the call still runs in the transaction.
+
+A failed write stays in its own fork, and no later flush sends it again. In 3.x all calls of a request shared one `EntityManager`, and the next write of the request could send a failed write again.
+
+What this means for code that calls the repository:
+
+- **Two calls never share related objects.** Two reads that reach the same related row return two different objects: `a.writer.unwrap() !== b.writer.unwrap()`, while `a.writer.id === b.writer.id`. Compare related entities by primary key. A change to an entity reached through a read result (a related entity, or an item of its collection) is not saved by any later repository write: the fork of that read is never flushed again.
+- **A change made through the `EntityManager` is not saved by a repository write.** A write flushes only its own fork. Outside a transaction, a change to an entity loaded with `scope.getConnection().findOne(...)`, an `em.create(...)`, or a change to a `findPartial()` result stays unsaved. Inside `scope.transaction()`, MikroORM flushes the transaction's `EntityManager` at commit, as in 3.x: whatever is in it is saved then, after the repository writes. That covers an entity loaded through `scope.getConnection()` before or inside the transaction, and an `em.create(...)` made inside it.
+- **Relation values are replaced by the call's own references.** When `insert`, `insertMany`, `updateOne` or `updateById` gets a saved entity, or a `ref()` to one, as a relation value, the repository puts a reference of its fork with only the primary key in its place. The mapper's `toEntity` receives that reference, so it cannot read other fields of the related entity. A change you made to the related entity is not saved by the write. A new related entity without a primary key is passed as it is, and MikroORM changes it: after a failed write it keeps an id and stays marked saved, so do not reuse it (see [Behaviour that did not change](#behaviour-that-did-not-change-worth-knowing)). `update()` by condition does not replace relation values.
+- **Lazy loading keeps working after a transaction.** When a transaction ends, the forks of its calls are moved to the enclosing transaction, or out of any transaction when it was the outermost one. `Reference.load()`, `Collection.init()` and `wrap(entity).init()` on what a call returned work after the commit, after a nested transaction ends, and after a rollback. After a commit, the request's `EntityManager` holds no entities that repository calls loaded.
+- **Subscribers get the call's fork as `args.em`.** Reads through `args.em` in `beforeCreate` and rows added in `onFlush` work inside and outside a transaction.
+- **Calls outside a request work.** A repository built on `orm.em` can read and write outside `RequestContext` (for example, in a job), because each call works in its own fork. Nothing is left in the global `EntityManager`.
+
 ### Repository Hooks
 
 `IRepositoryHooks<DomainEntity>` provides write lifecycle hooks that run before mapper transformation on all write paths (`insert`, `insertMany`, `updateOne`, `update`, `bulkInsert`). Both `MikroRepository` and `KnexRepository` accept hooks as an optional constructor parameter. Use this for cross-cutting concerns like audit columns, timestamps, or data enrichment.
@@ -419,7 +444,7 @@ The service depends only on `IRepository<User>` — it doesn't know or care whet
 
 ### Connection Scope (Transactions)
 
-`IConnectionScope` provides transaction management via `AsyncLocalStorage`. Nested calls automatically become savepoints. Services never need to pass transaction objects around.
+`IConnectionScope` provides transaction management via `AsyncLocalStorage`. Every repository call made inside the callback of `scope.transaction()` runs in that transaction. Nested calls automatically become savepoints. Services never need to pass transaction objects around.
 
 ```typescript
 const scope = new KnexConnectionScope(db)
@@ -448,6 +473,159 @@ Isolation levels are supported:
 ```typescript
 await scope.transaction(async () => { /* ... */ }, { isolationLevel: 'serializable' })
 ```
+
+#### What `scope.transaction()` guarantees: rollback-only
+
+A transaction becomes **rollback-only** when a repository call inside it fails with a database error ([which errors](#which-errors-make-a-transaction-rollback-only)): from then on it cannot commit, only roll back. Each `scope.transaction()` call, nested ones included, is its own transaction for this purpose; a repository call affects the innermost one it runs in. This holds for `MikroConnectionScope` with `MikroRepository` and for `KnexConnectionScope` with `KnexRepository`, for every `IRepository` method, `stream()` and `bulkInsert()` included.
+
+- **The callback throws.** The transaction rolls back, and `scope.transaction()` rethrows that error unchanged.
+- **A repository call fails with a database error.** Its error reaches the caller unchanged, and the innermost transaction becomes rollback-only.
+- **A later call in a rollback-only transaction sends nothing.** Every repository method throws `TransactionRolledBackError` at once. So does a nested `scope.transaction()` opened in it. `stream()` throws when it is called, not when it is read. Calls that were already running (started together with `Promise.all`) are not stopped.
+- **The callback caught the error and returned normally.** Nothing is committed. `scope.transaction()` throws `TransactionRolledBackError`, and its `cause` is the first error of the transaction. If the callback let a `TransactionRolledBackError` of a later call escape, the caller gets that error, with the same `cause`.
+
+```typescript
+import { TransactionRolledBackError } from '@cleverjs/toolkit'
+
+try {
+  await scope.transaction(async () => {
+    await orderRepo.insert(order)
+    await auditRepo.insert(entry).catch((error) => logger.warn(error)) // say this fails on a unique key
+  })
+} catch (error) {
+  // Nothing was committed, not even the order.
+  // error is a TransactionRolledBackError; error.cause is the unique-key error.
+}
+```
+
+#### Which errors make a transaction rollback-only
+
+- `MikroRepository`, every method except `stream()` and `bulkInsert()`: a MikroORM `DriverException`, the class MikroORM gives every database error.
+- `KnexRepository`, every method except `stream()` and `bulkInsert()`: any error of a query the repository sent, including knex's own errors raised before the query is sent (for example `Undefined binding(s)`).
+- `stream()`, both repositories: any error of its query while the rows are read. Not an error of the mapper that turns rows into domain objects.
+- `bulkInsert()`, both repositories: any error once the rows are being sent. That includes an error of the input stream after its first row, an error of a hook or the mapper on a later row, and an error of the strategy itself. An error before anything is sent does not count: the input stream failing on its first row, or a hook or mapper error on the first row.
+- Not the toolkit's own errors that send nothing, such as `Entity to update not found` from `updateOne()`. So "update, else insert" keeps working inside a transaction.
+- Not mapper and hook errors outside `bulkInsert()`, and not an error your own code throws and catches inside the callback.
+
+The `cause` of a `TransactionRolledBackError` is the error object the failed call threw. With MikroORM it is a `DriverException` for most methods. For `stream()` and `bulkInsert()`, on both engines, and for every Knex method, it is the raw driver error, or the error of the input stream or the bulk-insert strategy. When SQL Server returns several errors for one statement, the `cause` is the first of them.
+
+#### Survive an error: nest the step in its own `scope.transaction()`
+
+To go on after a step fails, run that step in a nested `scope.transaction()` and catch the error outside it. The nested transaction is a savepoint: when it fails, only its own work is rolled back, and the outer transaction does not become rollback-only.
+
+```typescript
+await scope.transaction(async () => {
+  await orderRepo.insert(order)
+  try {
+    await scope.transaction(() => auditRepo.insert(entry))
+  } catch (error) {
+    logger.warn(error) // only the audit row is rolled back
+  }
+  await stockRepo.update(condition, { reserved: true }) // runs; the order and the stock change commit
+})
+```
+
+If the nested callback catches a database error itself and returns, the nested `scope.transaction()` throws `TransactionRolledBackError`, and again only the nested part is rolled back.
+
+**SQL Server ends the whole transaction on some errors**, also with XACT_ABORT OFF: a deadlock (1205), a conversion error (245), and an error inside a T-SQL `TRY/CATCH` that makes the transaction uncommittable (3998). A savepoint cannot contain them. After a nested transaction fails on SQL Server, the scope asks `select @@trancount`. When it is 0, or the check itself fails, the outer transaction becomes rollback-only too, and its later calls send nothing. PostgreSQL contains these errors in the savepoint, so code that passes its tests on PostgreSQL can fail the whole transaction on SQL Server. Retry them as described in [Retry deadlocks and serialization failures](#retry-deadlocks-and-serialization-failures).
+
+#### What rollback-only does not cover
+
+- **Raw queries.** A query sent through `scope.getConnection()` (the transaction's `EntityManager` or `Knex`), `em.execute()`, `em.getKysely()` or a repository's protected `getKysely()` does not make the transaction rollback-only, and it is sent even when the transaction already is. For that code, let the error propagate or rethrow it.
+- **Methods a service adds in a subclass** of `MikroRepository` or `KnexRepository`. Queries such a method sends itself are raw queries. Calls it makes to the inherited repository methods are covered.
+- **A transaction the toolkit did not open**: a custom `IConnectionScope` that runs its own transaction (with `em.transactional()`, `em.begin()` or `knex.transaction()`) instead of calling `MikroConnectionScope` or `KnexConnectionScope`, or `orm.em.transactional()` called directly around `MikroRepository` calls. The repository calls run in such a transaction, `bulkInsert()` included, but the repository finds no transaction of the toolkit there. So nothing becomes rollback-only, an abandoned `stream()` is not read to the end, and there is no SQL Server check after a failed nested transaction. With MikroORM, the calls still get one fork each, but lazy loading on what a call returned does not work after such a transaction ends. `knex.transaction()` called directly is different: knex does not pass a transaction through the async context, so `KnexConnectionScope` returns the base `knex` and every `KnexRepository` call runs outside that transaction, as in 3.x. A scope that passes its transactions to `MikroConnectionScope.transaction()`, and whose `getConnection()` returns that scope's connection while inside one, gets everything this section describes.
+
+#### Rules for code inside a transaction
+
+**Let a database error propagate, or rethrow it.** A caught error does not let the transaction commit; it ends in `TransactionRolledBackError`. To go on after an error, [nest the step](#survive-an-error-nest-the-step-in-its-own-scopetransaction). The ESLint rule in [Migrating from 3.x to 4.0](#find-the-patterns-with-eslint) finds `try/catch` and `.catch()` in transaction callbacks.
+
+**Do not run repository calls in parallel inside a transaction** (`Promise.all`, `Promise.allSettled`, `Promise.any`, `Promise.race` and the like). A transaction has one connection, so the calls gain nothing. On SQL Server they are also unsafe. When one call fails with an error that ends the transaction (1205, 245, 3998), a write queued behind it is committed outside the transaction, and the caller still gets an error: the database error, or `TransactionRolledBackError` when the code caught it. This was seen with MikroORM; it is the same as in 3.1.1, and 4.0 does not prevent it. With Knex on SQL Server, two `stream()` calls open at once in one transaction hang that transaction for good, and it keeps its locks (knex 3.3.0 does not start the next queued request; the same in 3.1.1).
+
+```typescript
+// Not this
+await scope.transaction(() => Promise.all([orderRepo.insert(a), orderRepo.insert(b)]))
+
+// This
+await scope.transaction(async () => {
+  await orderRepo.insert(a)
+  await orderRepo.insert(b)
+})
+```
+
+**Do not call other methods of a transaction while one of its `stream()`s is being read.** A stream holds the transaction's connection until its rows are read. A call made meanwhile waits for the connection, so on large results it hangs; a short result does not.
+
+- A stream the code stops reading early (for example with `break` in `for await`, or `destroy()`) is read to the end by the toolkit, with the rows discarded, before the next call of that transaction and before the commit. An early stop therefore costs reading the whole result: 50 000 rows took 120–146 ms on PostgreSQL and 28–49 ms on SQL Server in the toolkit's measurements. An error of the query in rows nobody read makes the transaction rollback-only.
+- A stream that was opened and never read is read to the end only at the commit. A call made while it is open waits for it, and hangs on large results.
+- A consumer that still reads a stream after the callback returned gets an error.
+- Outside a transaction, a stream stopped early is closed at once. A stream that is never read and never destroyed keeps its connection. With Knex on SQL Server, a stream left unread makes the next query of that knex hang (knex 3.3.0 does not cancel the tedious request; the same in 3.1.1). Read such a stream to the end.
+
+```typescript
+await scope.transaction(async () => {
+  for await (const order of orderRepo.stream({ condition, sort: { id: 'asc' } })) {
+    if (isTheOne(order)) break // the toolkit reads the remaining rows before the next call
+  }
+  await orderRepo.updateById(id, { status: 'picked' })
+})
+```
+
+#### Retry deadlocks and serialization failures
+
+Retry a deadlock or a serialization failure by running the **outermost** transaction again, never a nested one: on SQL Server the error has already ended the whole transaction. Match the error by its code, on the error and on its `cause`:
+
+- PostgreSQL SQLSTATE `40001` (serialization failure) and `40P01` (deadlock), in the error's `code`.
+- SQL Server error `1205` (deadlock victim), in the error's `number`.
+
+Inside a transaction the database error can arrive as the `cause` of a `TransactionRolledBackError`. A `40001` raised at COMMIT reaches the caller as pg's raw `DatabaseError`, not as MikroORM's `DeadlockException`, so an `instanceof DeadlockException` check misses it.
+
+```typescript
+import { IConnectionScope } from '@cleverjs/toolkit'
+
+const RETRYABLE_SQLSTATES = new Set(['40001', '40P01'])
+const SQL_SERVER_DEADLOCK = 1205
+
+function isRetryable(error: unknown): boolean {
+  const candidates = [error, error instanceof Error ? error.cause : undefined]
+  return candidates.some((candidate) => {
+    const { code, number } = (candidate ?? {}) as { code?: unknown; number?: unknown }
+    return (typeof code === 'string' && RETRYABLE_SQLSTATES.has(code)) || number === SQL_SERVER_DEADLOCK
+  })
+}
+
+async function transactionWithRetry<T>(scope: IConnectionScope, work: () => Promise<T>, attempts = 3): Promise<T> {
+  if (scope.isInTransaction()) {
+    throw new Error('transactionWithRetry must start the outermost transaction')
+  }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await scope.transaction(work)
+    } catch (error) {
+      if (attempt >= attempts || !isRetryable(error)) {
+        throw error
+      }
+    }
+  }
+}
+```
+
+`work` runs again from the start on each attempt. Build the data it writes inside `work`, and do not reuse objects a failed attempt passed to a repository: with MikroORM, a new related entity keeps the id the failed attempt gave it.
+
+#### Do external side effects after the transaction
+
+Send HTTP requests, e-mails and queue messages after `scope.transaction()` has resolved, not inside the callback. A rollback cannot take them back, and a transaction can still end in `TransactionRolledBackError` or be run again by a retry. The toolkit has no after-commit hook.
+
+```typescript
+const order = await scope.transaction(async () => {
+  const created = await orderRepo.insert(data)
+  await stockRepo.update(condition, { reserved: true })
+  return created
+})
+await mailer.sendOrderConfirmation(order) // only after the commit
+```
+
+#### SQL Server: keep XACT_ABORT OFF, and set session options in the driver options
+
+**Keep XACT_ABORT OFF**, which is what tedious sends at login unless `abortTransactionOnError` is set. With XACT_ABORT ON, every run-time error ends the whole transaction, so a nested `scope.transaction()` can no longer contain an error, and the pattern in [Survive an error](#survive-an-error-nest-the-step-in-its-own-scopetransaction) stops working.
+
+**Set session options through the driver options** (`driverOptions` with MikroORM), **not with a `SET` query.** tedious sends every request through `sp_executesql`, so a `SET` sent as its own query lasts only for that request: after `em.execute('set xact_abort on')`, the next query still runs with XACT_ABORT OFF.
 
 ### Bulk Insert Strategies
 
@@ -483,10 +661,12 @@ Inside `scope.transaction()`, knex hands the strategy the transaction's **pinned
 await scope.transaction(async () => {
   await headerRepo.insert(snapshotHeader)  // normal INSERT on the trx connection
   await rowRepo.bulkInsert(rowStream)      // COPY / BulkLoad on the SAME trx connection
-})                                         // both commit together; throw → both roll back
+})                                         // both commit together; an error that leaves the callback → both roll back
 ```
 
-> **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — they would interleave on one connection and corrupt the wire protocol. Await each operation in sequence.
+An error of `bulkInsert()` after its rows started to be sent (the input stream failing after its first row, a hook or mapper error on a later row, a strategy error) makes the transaction rollback-only: if the code catches it, the transaction ends in `TransactionRolledBackError`, and none of its rows are committed. An error before anything is sent (the input stream failing on its first row, a hook or mapper error on the first row) does not: if the code catches that one, the header above is committed without rows. Let `bulkInsert()` errors leave the callback when the header must not be saved alone. See [Which errors make a transaction rollback-only](#which-errors-make-a-transaction-rollback-only).
+
+> **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — they would interleave on one connection and corrupt the wire protocol. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
 >
 > **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy closes the (possibly wire-desynced) tedious connection so the pool drops it. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback.
 >
@@ -563,13 +743,15 @@ const strategy = resolveMikroBulkInsertStrategy({
 
 `KyselyChunkedBulkInsertStrategy` uses the transactional Kysely from the scope and therefore participates in `scope.transaction()` like any other write — rollback discards the inserted rows.
 
-`PostgresCopyBulkInsertStrategy` and `MssqlBulkLoadBulkInsertStrategy` cannot run inside a MikroORM transaction (Kysely holds the transactional connection and won't release it externally). When invoked inside `scope.transaction()`, they **transparently fall back** to `KyselyChunkedBulkInsertStrategy` so commit/rollback still work — just at the chunked-INSERT rate instead of native COPY / BulkLoad speed. Pass `fallbackInTransaction: false` to the strategy options to throw instead of falling back.
+An error of `bulkInsert()` after its rows started to be sent (the input stream failing after its first row, a hook or mapper error on a later row, an error the strategy throws itself) makes the transaction rollback-only, and none of its rows are committed. An error before anything is sent (the input stream failing on its first row, a hook or mapper error on the first row) does not. See [Which errors make a transaction rollback-only](#which-errors-make-a-transaction-rollback-only).
+
+`PostgresCopyBulkInsertStrategy` and `MssqlBulkLoadBulkInsertStrategy` cannot run inside a MikroORM transaction (Kysely holds the transactional connection and won't release it externally). When the repository's `EntityManager` is in a transaction (inside `scope.transaction()`, or inside any MikroORM transaction such as `orm.em.transactional()`), they **transparently fall back** to `KyselyChunkedBulkInsertStrategy` so commit/rollback still work — just at the chunked-INSERT rate instead of native COPY / BulkLoad speed. Pass `fallbackInTransaction: false` to the strategy options to throw instead of falling back.
 
 ```typescript
 // Outside scope.transaction() — uses native COPY:
 await repo.bulkInsert(millionRowStream)
 
-// Inside scope.transaction() — silently falls back to chunked INSERT (still transactional):
+// Inside scope.transaction() or another MikroORM transaction — silently falls back to chunked INSERT (still transactional):
 await scope.transaction(async () => {
   await repo.bulkInsert(smallStream)
 })
@@ -587,6 +769,8 @@ const { items, total } = await listWithPagination(userRepo, paginator, condition
 ```
 
 The `count` query is skipped when the paginator already carries a total (from a previous call) or when `skipTotal` is set. A cached total is returned and preserved; `total` is `-1` only when it is genuinely unknown (`skipTotal`).
+
+Inside `scope.transaction()`, `listWithPagination` still sends its two reads at once. They share the transaction's one connection, so this gains nothing, but it is safe: both calls only read.
 
 > **Important:** `sort` is **required** when using a paginator with `limit > 1`. Without deterministic ordering, paginated results are undefined. Both `findAll` and `findPartial` throw if a paginator is provided without sort. (`findOne` handles this internally by sorting on the primary key.)
 
@@ -670,7 +854,7 @@ convertToBoolean('0')     // false
 convertToBoolean(1)       // true
 ```
 
-> `KnexHelper.getKnex(em)` was removed in the MikroORM v7 migration — `em.getKnex()` no longer exists in v7. Use `em.getKysely()` (or `MikroRepository`'s protected `getKysely()`) for raw query access.
+> `KnexHelper.getKnex(em)` was removed in the MikroORM v7 migration — `em.getKnex()` no longer exists in v7. Use `em.getKysely()` (or `MikroRepository`'s protected `getKysely()`) for raw query access. Raw queries are [not covered by rollback-only transactions](#what-rollback-only-does-not-cover).
 
 Also exported: `getKeyByValue`, `TClass`, `PropertySchema`, and type guard helpers (`isInstanceOf`, `isExactInstanceOf`) via `@cleverjs/toolkit`.
 
@@ -680,7 +864,7 @@ Engine-bound code is split into per-engine subpaths so each peer dependency stay
 
 | Subpath | Contents | Required at import | Required at call |
 |---|---|---|---|
-| `@cleverjs/toolkit` | Engine-agnostic: `IRepository`, `IConnectionScope`, `IBulkInsertStrategy` (contract), `FieldMapper`, `IdentityMapper`, `MikroFieldMapper`, `MikroIdentityMapper`, `Paginator`, `Cloner`, helpers, type guards, `listWithPagination` | none | none |
+| `@cleverjs/toolkit` | Engine-agnostic: `IRepository`, `IConnectionScope`, `TransactionRolledBackError`, `IBulkInsertStrategy` (contract), `FieldMapper`, `IdentityMapper`, `MikroFieldMapper`, `MikroIdentityMapper`, `Paginator`, `Cloner`, helpers, type guards, `listWithPagination` | none | none |
 | `@cleverjs/toolkit/knex` | `KnexRepository`, `KnexConnectionScope`, `PostgresBulkInsertStrategy`, `MssqlBulkInsertStrategy`, `FallbackBulkInsertStrategy`, `MssqlSchemaInspector`, `resolveBulkInsertStrategy`, `resolveTediousDataType` | none | `knex` (you construct it); `pg-copy-streams` for postgres bulk, `tedious` for mssql bulk |
 | `@cleverjs/toolkit/mikro` | `MikroRepository`, `MikroConnectionScope`, `KyselyChunkedBulkInsertStrategy`, `PostgresCopyBulkInsertStrategy`, `MssqlBulkLoadBulkInsertStrategy`, `KyselyMssqlSchemaInspector`, `detectKyselyDialect`, `resolveMikroBulkInsertStrategy` | `@mikro-orm/core`, `kysely` | `pg-copy-streams` for postgres COPY, `tedious` for mssql BulkLoad |
 | `@cleverjs/toolkit/objects` | Object helpers only (`removeNullish`, `removeUndefined`, etc.) | none | none |
@@ -688,6 +872,99 @@ Engine-bound code is split into per-engine subpaths so each peer dependency stay
 **Import-time vs. call-time.** Only `/mikro` has load-time peers, and only the two that are structurally part of it: MikroORM's `EntityManager` and the Kysely query builder it exposes via `em.getKysely()`. Every *driver* peer — `tedious`, `pg`, `pg-copy-streams` — is resolved on first use inside the strategy that needs it, so a Postgres-only service can import `/mikro` without an MSSQL driver installed, and an MSSQL-only service can import it without `pg-copy-streams`. Reaching a driver-backed code path without its peer throws a message naming the feature and the install command instead of a bare `MODULE_NOT_FOUND` pointing at package internals.
 
 This is a contract, not a convention: `pnpm check:peers` loads every built entry with each optional peer's resolution forced to fail and asserts the matrix above. It runs in CI after the build, because a single top-level value import anywhere in a barrel's graph silently makes that peer mandatory for every consumer of the entry. When adding an engine-bound module, load its driver through `loadOptionalPeer` (`src/infrastructure/bulk-insert/shared/optionalPeer.ts`) and keep type-only imports written as `import type`.
+
+## Migrating from 3.x to 4.0
+
+4.0 changes two things:
+
+- **Rollback-only transactions, on MikroORM and on Knex.** A repository error caught inside `scope.transaction()` no longer lets the transaction commit. See [Connection Scope (Transactions)](#connection-scope-transactions).
+- **One `EntityManager` fork per `MikroRepository` call.** Calls no longer share objects, and a failed write no longer reaches a later call. See [MikroRepository: each call works in its own EntityManager fork](#mikrorepository-each-call-works-in-its-own-entitymanager-fork).
+
+The public API is the same, plus one new export: `TransactionRolledBackError` from `@cleverjs/toolkit`. The checks below are ordered by what a service is most likely to hit first. Checks labelled (MikroORM) apply only to `MikroRepository`; the others apply to both repositories.
+
+### Raise MikroORM and its driver package to 7.2.13 or later
+
+The `@mikro-orm/core` peer range is now `^7.2.13` (it was `^7.0.0`). MikroORM 7.2.13 brings kysely 0.29.9, which fixes two things:
+
+- On SQL Server, it releases the pooled connection when SQL Server ended a transaction. On 7.2.3, each such transaction leaked one connection from the pool.
+- On PostgreSQL, it reports `AbortedTransactionError` instead of success for a transaction that committed nothing.
+
+Raise every `@mikro-orm/*` package of the service together, to the same version: `@mikro-orm/core` and the driver package (`@mikro-orm/postgresql` or `@mikro-orm/mssql`), plus `@mikro-orm/decorators` or `@mikro-orm/migrations` if the service uses them. The kysely fix comes with the driver package: it installs `@mikro-orm/sql`, which pins its kysely version. Raising only `@mikro-orm/core` clears the peer warning but keeps the old kysely. `pnpm why kysely` must show 0.29.9 or later under `@mikro-orm/sql`.
+
+### What to check in a service
+
+1. **A `try/catch` or `.catch()` around a repository call inside `scope.transaction()`.** In 3.x, a caught error could commit the rest of the transaction on SQL Server, or report success for a commit that saved nothing on PostgreSQL. In 4.0 the transaction becomes rollback-only and ends in `TransactionRolledBackError`; nothing is committed. Rethrow the error, or [nest the step in its own `scope.transaction()`](#survive-an-error-nest-the-step-in-its-own-scopetransaction). The [ESLint rule below](#find-the-patterns-with-eslint) finds these places.
+2. **Unit tests that give `MikroRepository` a mocked `EntityManager`** (MikroORM), for example through a stub scope. Each call now uses `em.fork({ clear: true, keepTransactionContext: true })`, `em.getTransactionContext()` and the fork's `getUnitOfWork(false).getIdentityMap()`. A mock without them fails, for example with `fork is not a function`.
+3. **Error handlers that pick the response by the error class** (a unique violation → 409, and the like) around `scope.transaction()`. Where the callback caught the database error, they now get `TransactionRolledBackError`, with the database error in `cause`. Look at `cause` too, as the retry example does. With MikroORM, the `cause` from `stream()` and `bulkInsert()` is the raw driver error, not a `DriverException`.
+4. **`Promise.all` and the like over repository calls inside a transaction.** See [Rules for code inside a transaction](#rules-for-code-inside-a-transaction). The ESLint rule finds direct uses.
+5. **Retries.** A retry of a deadlock or a serialization failure must run the outermost transaction again, match the codes on the error and its `cause`, and build its data again on each attempt. See [Retry deadlocks and serialization failures](#retry-deadlocks-and-serialization-failures).
+6. **Code that expects one object per related row** (MikroORM). Two reads now return two objects for the same related row. Compare by primary key.
+7. **A change made through the `EntityManager` that a repository write was expected to save** (MikroORM). Outside a transaction, an entity changed after `scope.getConnection().findOne(...)`, an `em.create(...)`, or a `findPartial()` result changed in memory is no longer saved by a later repository write. Save the change through a repository call. Inside a transaction, such a change made through the `EntityManager` is still saved at commit; when you move it to a repository call, remove the `EntityManager` change, or it is saved twice.
+8. **A change to a related entity, expected to be saved by a later write** (MikroORM). This covers a related entity or a collection item reached through a read result, and a related entity the caller passes to a write. In 3.x any later write of the request saved such a change. In 4.0 no repository write does. Save it through the repository of that entity.
+9. **A mapper that reads fields of a related entity in `toEntity`** (MikroORM). It receives the call's reference with only the key, and the other fields are `undefined`. Compute derived values in the service before the write, or in the `beforeInsert` hook.
+10. **A domain class with `#private` fields used as write data with a relation value** (MikroORM). Such a write fails with `TypeError` (`Cannot read private member ...`), also when the relation value is `ref(WriterEntity, 1)`. Use TypeScript `private` fields, or pass a plain object, for write data that carries a relation value.
+11. **Subscribers** (MikroORM). `args.em` is now the call's own fork, not the request's `EntityManager`. Reads through it and rows added in `onFlush` still work.
+12. **A `stream()` inside a transaction that the code stops reading early.** The toolkit now reads it to the end before the next call and the commit, and an error of its query in the unread rows makes the transaction rollback-only. See the stream rule in [Rules for code inside a transaction](#rules-for-code-inside-a-transaction).
+13. **A custom `IConnectionScope` with its own `transaction()`.** It gets no rollback-only. With MikroORM it gets one fork per call, but not lazy loading after its transaction ends. Pass its transactions to `MikroConnectionScope.transaction()` or `KnexConnectionScope.transaction()` instead. See [What rollback-only does not cover](#what-rollback-only-does-not-cover).
+14. **Raw queries and methods a subclass of a repository adds.** They are not covered by rollback-only. Follow the rules by hand there.
+15. **Jobs outside a request** (MikroORM). Nothing to change: repository calls on `orm.em` outside `RequestContext` now work.
+16. **`bulkInsert()` inside a MikroORM transaction the toolkit did not open** (`orm.em.transactional()`, `em.begin()`). In 3.x COPY / BulkLoad wrote its rows outside that transaction, so they stayed after a rollback. Now they are written inside it. With `fallbackInTransaction: false` such a call now throws instead of writing outside the transaction. With `disableTransactions` there is no transaction, so COPY / BulkLoad run directly.
+
+### Behaviour that did not change, worth knowing
+
+These are the same as in 3.1.1, all with MikroORM.
+
+- **A new, unsaved entity passed as a relation value stays marked saved, with an id, after a failed write.** A retry with the same object fails on the foreign key. Create the entity again, or save it in its own call first.
+- **A `bulkInsert()` with a related entity the caller holds adds its rows to that entity's loaded collection** (the first row twice), whether it succeeds or fails. A later write with that entity does not save them. A test pins the failed case; the successful case follows from the same code, because the rows are mapped before anything is sent.
+- **`update()` by condition with an entity in a polymorphic relation writes the wrong type**: the entity's id goes into the type column. `updateOne()` and `updateById()` write the right link.
+
+### Find the patterns with ESLint
+
+The block below warns on `try/catch`, `.catch()` and `Promise.all` / `allSettled` / `any` / `race` inside a function passed to any method named `transaction`. It is not a whole config file. Merge it into the service's own `eslint.config.mjs`:
+
+1. Add the `import` at the top, unless the file already imports `typescript-eslint`.
+2. Add the two constants and the `transactionRules` object.
+3. Add `transactionRules` at the end of the array the file exports.
+4. If the service already sets `no-restricted-syntax` for `.ts` files, move the three entries into that list instead: a later setting of the rule replaces an earlier one.
+
+```javascript
+import tseslint from 'typescript-eslint'
+
+const tx = "CallExpression[callee.property.name='transaction'] > :function"
+const nestedTx = "CallExpression[callee.property.name='transaction']"
+
+const transactionRules = {
+  files: ['**/*.ts'],
+  languageOptions: { parser: tseslint.parser },
+  rules: {
+    'no-restricted-syntax': [
+      'warn',
+      {
+        selector: `${tx} TryStatement:not(:has(${nestedTx}))`,
+        message:
+          'try/catch inside scope.transaction(): a caught repository error still fails the whole transaction (it ends in TransactionRolledBackError). Rethrow it, or put the step in its own scope.transaction() to go on after it.',
+      },
+      {
+        selector: `${tx} CallExpression[callee.property.name='catch']`,
+        message:
+          '.catch() inside scope.transaction(): a caught repository error still fails the whole transaction (it ends in TransactionRolledBackError). Rethrow it, or put the step in its own scope.transaction() to go on after it.',
+      },
+      {
+        selector: `${tx} CallExpression[callee.object.name='Promise'][callee.property.name=/^(all|allSettled|any|race)$/]`,
+        message:
+          'Promise.all inside scope.transaction(): a transaction has one connection, so parallel repository calls gain nothing; on SQL Server a write queued behind a call that ended the transaction is committed outside it. Await the calls one by one.',
+      },
+    ],
+  },
+}
+
+// export default [ ...the service's existing entries, transactionRules ]
+```
+
+What it does not see:
+
+- Code in a helper the callback calls. Only the callback's own body is checked.
+- A `try/catch` that contains a nested `transaction(...)` call is not flagged, because that is the allowed pattern. A `.catch()` on a nested transaction is flagged, so write that pattern with `try/catch`.
 
 ## License
 

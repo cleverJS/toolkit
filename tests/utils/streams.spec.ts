@@ -1,4 +1,4 @@
-import { Readable } from 'stream'
+import { PassThrough, Readable } from 'stream'
 import { describe, expect, it, vi } from 'vitest'
 
 import { peekAndReplayStream } from '../../src'
@@ -124,5 +124,25 @@ describe('peekAndReplayStream', () => {
     })
 
     await expect(promise).rejects.toThrow('Delayed error')
+  })
+
+  it('stops reading the source when the replay stream is destroyed while it waits for the consumer to read', async () => {
+    const sourceReturned = vi.fn()
+    const sourceStream = new PassThrough({ objectMode: true })
+    Object.defineProperty(sourceStream, Symbol.asyncIterator, {
+      value: () => ({
+        next: () => Promise.resolve({ value: 'row', done: false }),
+        return: () => {
+          sourceReturned()
+          return Promise.resolve({ value: undefined, done: true })
+        },
+      }),
+    })
+
+    const { replayStream } = await peekAndReplayStream<string>(sourceStream)
+    await vi.waitFor(() => expect(replayStream.writableNeedDrain).toBe(true))
+    replayStream.destroy()
+
+    await vi.waitFor(() => expect(sourceReturned).toHaveBeenCalled(), { timeout: 1000 })
   })
 })

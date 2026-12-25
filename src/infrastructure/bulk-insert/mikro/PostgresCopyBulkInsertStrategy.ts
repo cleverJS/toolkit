@@ -78,7 +78,7 @@ export class PostgresCopyBulkInsertStrategy implements IMikroBulkInsertStrategy 
       if (!this.fallbackInTransaction) {
         throw new Error(
           'PostgresCopyBulkInsertStrategy: COPY cannot run inside a MikroORM transaction (Kysely owns the connection). ' +
-            'Enable `fallbackInTransaction` (default) or invoke `bulkInsert` outside `scope.transaction()`.'
+            'Enable `fallbackInTransaction` (default) or invoke `bulkInsert` outside any MikroORM transaction, `scope.transaction()` included.'
         )
       }
       return this.fallback.execute(ctx)
