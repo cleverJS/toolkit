@@ -109,10 +109,12 @@ async function initOrm(
   database: TDatabase,
   { sent, sqlTexts }: Pick<ILedger, 'sent' | 'sqlTexts'>,
   driverOptions: Record<string, unknown>,
-  entities: EntitySchema<any>[]
+  entities: EntitySchema<any>[],
+  poolSize: number
 ): Promise<MikroORM> {
   const common = {
     entities: [ParentSchema, ItemSchema, ...entities],
+    pool: { min: 0, max: poolSize },
     debug: ['query', 'query-params'] as LoggerNamespace[],
     colors: false,
     logger: (message: string) => sent.push(message),
@@ -143,11 +145,12 @@ async function initOrm(
 export async function connectLedger(
   database: TDatabase,
   driverOptions: Record<string, unknown> = {},
-  entities: EntitySchema<any>[] = []
+  entities: EntitySchema<any>[] = [],
+  poolSize = 10
 ): Promise<ILedger> {
   const sent: string[] = []
   const sqlTexts: string[] = []
-  const orm = await initOrm(database, { sent, sqlTexts }, driverOptions, entities)
+  const orm = await initOrm(database, { sent, sqlTexts }, driverOptions, entities, poolSize)
 
   const conditionRegistry = new ConditionAdapterRegistry()
   conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())

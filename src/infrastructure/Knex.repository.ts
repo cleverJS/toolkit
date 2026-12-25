@@ -3,7 +3,7 @@ import type { Knex } from 'knex'
 import { PassThrough, pipeline, Transform } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
-import { peekAndReplayStream } from '../utils/helpers/streams'
+import { destroyingOnFailure, peekAndReplayStream } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
@@ -249,12 +249,17 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
       // Errors surface on the destroyed destination stream; nothing to do here.
     })
 
-    KnexTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain)
+    const connectionIsBusyUntilLastRow = knexDialectOf(this.knex) === 'mssql'
+    KnexTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain, connectionIsBusyUntilLastRow)
 
     return transformToDomain
   }
 
   public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+    return destroyingOnFailure(stream, () => this.#insertRowsOf(stream))
+  }
+
+  async #insertRowsOf(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
     const level = await this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough

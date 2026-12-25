@@ -23,9 +23,10 @@ export abstract class TransactionLevel {
     level: TransactionLevel | undefined,
     rows: () => AsyncIterable<unknown>,
     destination: PassThrough,
-    consumer: Readable
+    consumer: Readable,
+    readToEnd = false
   ): void {
-    const pumped = level ? level.#track(rows, destination, consumer) : pumpRows(rows, destination)
+    const pumped = level ? level.#track(rows, destination, consumer) : pumpRows(rows, destination, readToEnd)
     void pumped.catch((error: unknown) => destination.destroy(error as Error))
   }
 

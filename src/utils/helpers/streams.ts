@@ -29,6 +29,16 @@ export async function pumpRows(rows: () => AsyncIterable<unknown>, destination: 
   }
 }
 
+export async function destroyingOnFailure<T>(stream: Readable, work: () => Promise<T>): Promise<T> {
+  stream.on('error', (error) => stream.destroy(error))
+  try {
+    return await work()
+  } catch (error) {
+    stream.destroy()
+    throw error
+  }
+}
+
 /**
  * Peeks at the first chunk of a readable stream and returns it along with a replay stream
  * that contains all data (including the first chunk).

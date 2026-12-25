@@ -19,7 +19,7 @@ import type { Kysely, SelectQueryBuilder } from 'kysely'
 import { PassThrough, pipeline, Transform } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
-import { peekAndReplayStream } from '../utils/helpers/streams'
+import { destroyingOnFailure, peekAndReplayStream } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
@@ -276,6 +276,10 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
   }
 
   public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+    return destroyingOnFailure(stream, () => this.#insertRowsOf(stream))
+  }
+
+  async #insertRowsOf(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
     const level = await this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough

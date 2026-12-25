@@ -560,7 +560,7 @@ await scope.transaction(async () => {
 - A stream the code stops reading early (for example with `break` in `for await`, or `destroy()`) is read to the end by the toolkit, with the rows discarded, before the next call of that transaction and before the commit. An early stop therefore costs reading the whole result: 50 000 rows took 120–146 ms on PostgreSQL and 28–49 ms on SQL Server in the toolkit's measurements. An error of the query in rows nobody read makes the transaction rollback-only.
 - A stream that was opened and never read is read to the end only at the commit. A call made while it is open waits for it, and hangs on large results.
 - A consumer that still reads a stream after the callback returned gets an error.
-- Outside a transaction, a stream stopped early is closed at once. A stream that is never read and never destroyed keeps its connection. With Knex on SQL Server, a stream left unread makes the next query of that knex hang (knex 3.3.0 does not cancel the tedious request; the same in 3.1.1). Read such a stream to the end.
+- Outside a transaction, a stream stopped early is closed at once. A stream that is never read and never destroyed can keep its connection. With Knex on SQL Server, the rows left in a stopped stream are still received and thrown away before the connection is free, because knex 3.3.0 does not cancel the request. So limit a large query with a `condition` or a `paginator` instead of stopping it early. Before 4.1, the next query of that knex hung after such a stop.
 
 ```typescript
 await scope.transaction(async () => {
@@ -770,6 +770,8 @@ stream.end()
 
 const rowCount = await repository.bulkInsert(stream)
 ```
+
+When `bulkInsert()` fails, it destroys the stream you passed, so a stream that reads from another database gives its connection back. If you build that stream from others, join them with `pipeline()` from `stream`. After `source.pipe(stream)`, only `stream` is destroyed, and `source` stays open. On SQL Server, take the rows from `KnexRepository.stream()`, not from a raw `knex(...).stream()`: when a raw one is destroyed, knex gives its connection back while rows still arrive, and the next query can hang.
 
 #### KnexRepository — `resolveBulkInsertStrategy(knex)`
 

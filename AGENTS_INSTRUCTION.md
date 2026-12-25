@@ -241,6 +241,7 @@ Rules for code inside `scope.transaction()` (details and examples: README, "Conn
 - Let a database error propagate or rethrow it; to go on after an error, run the step in a nested `scope.transaction()` and catch outside it.
 - No parallel repository or `lock()` calls (`Promise.all` / `allSettled` / `any` / `race`). Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
 - Do not call other methods of the same transaction while a `stream()` is being read (hangs on large results). A stream stopped early is read to the end before the next call and the commit; a never-read stream only at the commit.
+- `bulkInsert()` destroys the stream it was given when it fails; build that stream with `pipeline()`, not `.pipe()`. On SQL Server pass `KnexRepository.stream()`, not a raw `knex(...).stream()`: after a raw one is destroyed, the next query can hang. Outside a transaction, stopping a Knex `stream()` early on SQL Server still receives the remaining rows: limit the query instead.
 - Retry deadlocks and serialization failures by running the outermost transaction again when `isDeadlock(error)` is true; build the written data again on each attempt.
 - Do HTTP calls, e-mails and queue messages after the transaction resolved.
 - SQL Server: keep XACT_ABORT OFF; set session options through the driver options (`driverOptions`), never with a `SET` query.
