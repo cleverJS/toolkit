@@ -2,9 +2,13 @@ import type { Knex } from 'knex'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { IConnectionScope, TransactionOptions } from './IConnectionScope'
+import { ITransactionLock } from './ITransactionLock'
 import { KnexTransactionLevel } from './KnexTransactionLevel'
+import { ILockTransaction, takeTransactionLock, TLockOptions } from './takeTransactionLock'
 
-export class KnexConnectionScope implements IConnectionScope<Knex> {
+type TRows = Record<string, unknown>[]
+
+export class KnexConnectionScope implements IConnectionScope<Knex>, ITransactionLock {
   private readonly als = new AsyncLocalStorage<Knex.Transaction>()
 
   public constructor(private readonly knex: Knex) {}
@@ -32,6 +36,24 @@ export class KnexConnectionScope implements IConnectionScope<Knex> {
       }
       throw error
     }
+  }
+
+  public async lock(name: string, options: TLockOptions): Promise<void> {
+    await takeTransactionLock(KnexConnectionScope.#lockTransactionOf(this.als.getStore()), name, options)
+  }
+
+  static #lockTransactionOf(transaction: Knex.Transaction | undefined): ILockTransaction | undefined {
+    const level = transaction && KnexTransactionLevel.of(transaction)
+    return (
+      level && {
+        level,
+        dialect: () => String(KnexConnectionScope.#dialectOf(transaction)),
+        query: async (sql, params) => {
+          const result = await transaction.raw<TRows | { rows: TRows }>(sql, params as Knex.RawBinding[])
+          return Array.isArray(result) ? result : result.rows
+        },
+      }
+    )
   }
 
   static #dialectOf(connection: Knex): unknown {

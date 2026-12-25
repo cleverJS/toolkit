@@ -10,6 +10,8 @@ export { FieldMapper, FieldMapping, IdentityMapper, MikroIdentityMapper, MikroFi
 // Connection Scope (interface only — concrete implementations live in ./knex and ./mikro)
 export { IConnectionScope, IsolationLevel, TransactionOptions } from './infrastructure/scope/IConnectionScope'
 export { TransactionRolledBackError } from './infrastructure/scope/TransactionRolledBackError'
+export { ITransactionLock } from './infrastructure/scope/ITransactionLock'
+export { LockNotGrantedError } from './infrastructure/scope/LockNotGrantedError'
 
 // Bulk Insert (engine-agnostic contract only — concrete strategies live in ./knex and ./mikro)
 export { IBulkInsertStrategy, IBulkInsertOptions } from './infrastructure/bulk-insert/IBulkInsertStrategy'

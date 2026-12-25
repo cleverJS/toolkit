@@ -1,11 +1,13 @@
 import { EntityManager, IsolationLevel as MikroIsolationLevel } from '@mikro-orm/core'
-import type { Kysely } from 'kysely'
+import { type Kysely, sql } from 'kysely'
 import { AsyncLocalStorage } from 'node:async_hooks'
 
 import { detectKyselyDialect, KyselyDialect } from '../bulk-insert/mikro/detectKyselyDialect'
 
 import { IConnectionScope, IsolationLevel, TransactionOptions } from './IConnectionScope'
+import { ITransactionLock } from './ITransactionLock'
 import { MikroTransactionLevel } from './MikroTransactionLevel'
+import { ILockTransaction, takeTransactionLock, TLockOptions } from './takeTransactionLock'
 
 const isolationLevelMap: Record<IsolationLevel, MikroIsolationLevel> = {
   'read uncommitted': MikroIsolationLevel.READ_UNCOMMITTED,
@@ -14,7 +16,7 @@ const isolationLevelMap: Record<IsolationLevel, MikroIsolationLevel> = {
   serializable: MikroIsolationLevel.SERIALIZABLE,
 }
 
-export class MikroConnectionScope implements IConnectionScope<EntityManager> {
+export class MikroConnectionScope implements IConnectionScope<EntityManager>, ITransactionLock {
   private readonly als = new AsyncLocalStorage<EntityManager>()
 
   public constructor(private readonly em: EntityManager) {}
@@ -47,6 +49,27 @@ export class MikroConnectionScope implements IConnectionScope<EntityManager> {
     }
     level.close(outer)
     return result
+  }
+
+  public async lock(name: string, options: TLockOptions): Promise<void> {
+    await takeTransactionLock(MikroConnectionScope.#lockTransactionOf(this.als.getStore()), name, options)
+  }
+
+  static #lockTransactionOf(em: EntityManager | undefined): ILockTransaction | undefined {
+    const level = em && MikroTransactionLevel.of(em)
+    const transaction = em?.getTransactionContext<Kysely<unknown>>()
+    return (
+      level &&
+      transaction && {
+        level,
+        dialect: () => detectKyselyDialect(transaction),
+        query: async (text, params) => {
+          const fragments = text.split('?') as unknown as TemplateStringsArray
+          const { rows } = await sql<Record<string, unknown>>(fragments, ...params).execute(transaction)
+          return rows
+        },
+      }
+    )
   }
 
   static async #failOuterIfServerEndedTransaction(outer: EntityManager, error: unknown): Promise<void> {

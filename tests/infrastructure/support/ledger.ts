@@ -2,11 +2,14 @@ import { AdapterType, ConditionAdapterRegistry, KyselyConditionAdapter, MikroOrm
 import { BaseEntity, EntitySchema, LoggerNamespace, MikroORM, Ref, RequestContext } from '@mikro-orm/core'
 import { MikroORM as MsSqlMikroORM } from '@mikro-orm/mssql'
 import { MikroORM as PostgreSqlMikroORM } from '@mikro-orm/postgresql'
+import type { Pool } from 'pg'
+import type { Connection } from 'tedious'
 
 import { MikroIdentityMapper } from '../../../src'
 import { IMikroBulkInsertStrategy, MikroConnectionScope, MikroRepository } from '../../../src/mikro'
 
 import { createRowsViewSql } from './calls'
+import { recordPostgresSql, recordSqlServerSql } from './sentSql'
 
 export {
   caught,
@@ -99,11 +102,12 @@ export interface ILedger {
   items: MikroRepository<ItemEntity, IItem, 'id'>
   parents: MikroRepository<ParentEntity, IParent, 'id'>
   sent: string[]
+  sqlTexts: string[]
 }
 
 async function initOrm(
   database: TDatabase,
-  sent: string[],
+  { sent, sqlTexts }: Pick<ILedger, 'sent' | 'sqlTexts'>,
   driverOptions: Record<string, unknown>,
   entities: EntitySchema<any>[]
 ): Promise<MikroORM> {
@@ -112,11 +116,12 @@ async function initOrm(
     debug: ['query', 'query-params'] as LoggerNamespace[],
     colors: false,
     logger: (message: string) => sent.push(message),
-    driverOptions,
   }
   if (database === 'mssql') {
     return MsSqlMikroORM.init({
       ...common,
+      driverOptions,
+      onCreateConnection: (connection) => Promise.resolve(recordSqlServerSql(connection as Connection, sqlTexts)),
       dbName: process.env.MSSQL_DB || 'test_db',
       host: process.env.MSSQL_HOST,
       port: parseInt(process.env.MSSQL_PORT || '1433'),
@@ -126,6 +131,7 @@ async function initOrm(
   }
   return PostgreSqlMikroORM.init({
     ...common,
+    driverOptions: { ...driverOptions, onPoolCreated: (pool: Pool) => recordPostgresSql(pool, sqlTexts) },
     dbName: process.env.POSTGRES_DB || 'test_db',
     host: process.env.POSTGRES_HOST || 'localhost',
     port: parseInt(process.env.POSTGRES_PORT || '5433'),
@@ -140,7 +146,8 @@ export async function connectLedger(
   entities: EntitySchema<any>[] = []
 ): Promise<ILedger> {
   const sent: string[] = []
-  const orm = await initOrm(database, sent, driverOptions, entities)
+  const sqlTexts: string[] = []
+  const orm = await initOrm(database, { sent, sqlTexts }, driverOptions, entities)
 
   const conditionRegistry = new ConditionAdapterRegistry()
   conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
@@ -156,7 +163,7 @@ export async function connectLedger(
     conditionRegistry,
   })
 
-  return { database, orm, conditionRegistry, scope, items, parents, sent }
+  return { database, orm, conditionRegistry, scope, items, parents, sent, sqlTexts }
 }
 
 export async function openLedger(database: TDatabase): Promise<ILedger> {
@@ -186,6 +193,7 @@ export async function seedLedger(ledger: ILedger): Promise<void> {
   await connection.execute('insert into ro_parents (id) values (1)')
   await connection.execute("insert into ro_items (code) values ('dup')")
   ledger.sent.length = 0
+  ledger.sqlTexts.length = 0
 }
 
 export async function committedCodes(ledger: ILedger): Promise<string[]> {
