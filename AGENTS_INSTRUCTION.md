@@ -62,6 +62,7 @@ interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity 
 - `findById` / `updateById` / `deleteById`: sugar over `findOne`/`updateOne`/`delete` with an equality condition on `repository.primary`. Scalar for a single-column key; `{ column: value }` (keys = `repository.primary`, DB-side names) for composite keys. Throw on: no primary key configured, nullish id, scalar for composite key, missing/extra/null keys in the object payload — misuse never widens the filter. Helper `buildPrimaryKeyCondition(primary, id)` is exported for custom implementations.
 - `updateOne`: throws if zero or more than one entity matches the condition, and (KnexRepository) if the row is deleted between its SELECT and UPDATE — run inside `scope.transaction()` to prevent rather than detect that race.
 - `KnexRepository.insert` / `updateOne` use `INSERT/UPDATE ... RETURNING` on PostgreSQL/MSSQL. On dialects without RETURNING (e.g. MySQL) they re-fetch the row with one extra SELECT (by payload PK values, else by `insertId` — trusted only on mysql/mysql2, single-column PK, positive integer). If the row cannot be identified, they throw — configure `primary`.
+- SQL Server: `KnexRepository.insertMany` splits an insert above 2098 parameters or 1000 rows into several statements in one transaction. On a table with an insert trigger, `insert` / `insertMany` fail with error 334 (`updateOne` / `updateById` of `KnexRepository` with an update trigger); for `MikroRepository`, set `hasTriggers: true` on the entity.
 
 ### IMapper\<DomainEntity, DBEntity\>
 
@@ -240,7 +241,7 @@ Rules for code inside `scope.transaction()` (details and examples: README, "Conn
 - Let a database error propagate or rethrow it; to go on after an error, run the step in a nested `scope.transaction()` and catch outside it.
 - No parallel repository or `lock()` calls (`Promise.all` / `allSettled` / `any` / `race`). Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
 - Do not call other methods of the same transaction while a `stream()` is being read (hangs on large results). A stream stopped early is read to the end before the next call and the commit; a never-read stream only at the commit.
-- Retry deadlocks and serialization failures by running the outermost transaction again; match `code` `40001` / `40P01` or `number` `1205` on the error and its `cause`, or a `LockNotGrantedError` with `reason: 'deadlock'`; build the written data again on each attempt.
+- Retry deadlocks and serialization failures by running the outermost transaction again when `isDeadlock(error)` is true; build the written data again on each attempt.
 - Do HTTP calls, e-mails and queue messages after the transaction resolved.
 - SQL Server: keep XACT_ABORT OFF; set session options through the driver options (`driverOptions`), never with a `SET` query.
 
@@ -264,6 +265,16 @@ await scope.transaction(async () => {
 - PostgreSQL: throws in `repeatable read` and `serializable` (reads after the wait would be stale). SQL Server: all levels. Keep `waitMs` below the driver's request timeout (SQL Server) and `statement_timeout` (PostgreSQL).
 - Several locks: one fixed order, one after another.
 - `lock()` is not in `IConnectionScope`: type the scope as `IConnectionScope & ITransactionLock`; a custom scope delegates to the scope that opened the transaction.
+
+**Database errors (4.1),** root entry, PostgreSQL and SQL Server, the same for MikroORM, Knex and Kysely errors:
+
+```ts
+isUniqueViolation(error: unknown, constraint?: string): boolean      // 23505 | 2601, 2627
+isForeignKeyViolation(error: unknown, constraint?: string): boolean  // 23503, 23001 | 547 that is not a CHECK
+isDeadlock(error: unknown): boolean                                  // 40P01, 40001 | 1205, LockNotGrantedError 'deadlock'
+```
+
+- They look inside `TransactionRolledBackError`, `LockNotGrantedError`, arrays and `AggregateError`, not inside any other `cause`. Other databases and other values: `false`, never a throw. Rethrow on `false`.
 
 **Complex reads** (joins, grouping, window functions): a class that takes `IConnectionScope<EntityManager>`, with `EntityManager` from the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`), and builds the query on `scope.getConnection().getKysely<IDatabase>()` in each call, so it runs in the open transaction. Apply a `Condition` with `registry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY).serialize(condition)(query)`. Creating the scope needs `new MikroConnectionScope(orm.em) as unknown as IConnectionScope<EntityManager> & ITransactionLock`. Example: README, "Complex reads".
 
@@ -294,7 +305,7 @@ interface IBulkInsertStrategy<TConnection = unknown> {
 |---|---|
 | `PostgresBulkInsertStrategy` | PostgreSQL `COPY ... FROM STDIN` (tab-delimited). |
 | `MssqlBulkInsertStrategy` | SQL Server TDS `BulkLoad` (BCP) via tedious. Schema auto-discovered from knex's `columnInfo()` + `sys.columns`, cached per table. |
-| `FallbackBulkInsertStrategy` | Batched `INSERT` (default batch 1000). Any DB. |
+| `FallbackBulkInsertStrategy` | Batched `INSERT` (default batch 1000). Any DB. Like `KyselyChunkedBulkInsertStrategy`, it lowers the batch, an explicit `batchSize` too, to the parameter and row limit of the database (SQL Server: 2098 parameters, 1000 rows). |
 
 ```ts
 function resolveBulkInsertStrategy(knex: Knex): IBulkInsertStrategy<Knex>
@@ -305,7 +316,7 @@ function resolveBulkInsertStrategy(knex: Knex): IBulkInsertStrategy<Knex>
 
 `KnexRepository.bulkInsert()` resolves automatically; override via `IKnexRepositoryConfig.bulkInsertStrategy`.
 
-**Transaction semantics** — inside `scope.transaction()` knex hands the strategy the transaction's *pinned* connection (`acquireConnection()` returns that single connection; `releaseConnection()` is a no-op), so `COPY` / `BulkLoad` run on the transaction's own session and commit/roll back **atomically** with it — there is no separate auto-committing connection. A `bulkInsert()` error after its first row was read (input stream, hook or mapper on a later row, strategy) makes the transaction rollback-only; an error before anything is sent does not. Caveat: a transaction pins one connection, so never run `bulkInsert()` concurrently with other repo calls in the same transaction (await sequentially) — concurrent use corrupts the wire protocol. MSSQL: a failed `BulkLoad` closes (poisons) a *pooled* connection so the pool drops it, but a *transaction-pinned* connection is left open for the transaction's rollback to clean up.
+**Transaction semantics** — inside `scope.transaction()` knex hands the strategy the transaction's *pinned* connection (`acquireConnection()` returns that single connection; `releaseConnection()` is a no-op), so `COPY` / `BulkLoad` run on the transaction's own session and commit/roll back **atomically** with it — there is no separate auto-committing connection. A `bulkInsert()` error after its first row was read (input stream, hook or mapper on a later row, strategy) makes the transaction rollback-only; an error before anything is sent does not. Caveat: a transaction pins one connection, so never run `bulkInsert()` concurrently with other repo calls in the same transaction (await sequentially) — concurrent use corrupts the wire protocol. MSSQL: a failed `BulkLoad` marks a *pooled* connection as broken and closes it, so the pool replaces it and the next call works, but a *transaction-pinned* connection is left open for the transaction's rollback to clean up.
 
 ### 3.2 MikroRepository side (`IMikroBulkInsertStrategy`)
 

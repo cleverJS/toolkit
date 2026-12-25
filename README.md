@@ -97,6 +97,7 @@ src/
 │   │   ├── LockNotGrantedError.ts
 │   │   ├── MikroConnectionScope.ts
 │   │   └── TransactionRolledBackError.ts
+│   ├── database-errors.ts      # isUniqueViolation, isForeignKeyViolation, isDeadlock
 │   ├── mapper/                 # Built-in mapper implementations
 │   │   ├── IdentityMapper.ts
 │   │   ├── FieldMapper.ts
@@ -572,28 +573,10 @@ await scope.transaction(async () => {
 
 #### Retry deadlocks and serialization failures
 
-Retry a deadlock or a serialization failure by running the **outermost** transaction again, never a nested one: on SQL Server the error has already ended the whole transaction. Match the error by its code, on the error and on its `cause`:
-
-- PostgreSQL SQLSTATE `40001` (serialization failure) and `40P01` (deadlock), in the error's `code`.
-- SQL Server error `1205` (deadlock victim), in the error's `number`.
-- `LockNotGrantedError` with `reason: 'deadlock'`, from [`scope.lock()`](#take-a-named-lock-scopelock) on SQL Server.
-
-Inside a transaction the database error can arrive as the `cause` of a `TransactionRolledBackError`. A `40001` raised at COMMIT reaches the caller as pg's raw `DatabaseError`, not as MikroORM's `DeadlockException`, so an `instanceof DeadlockException` check misses it.
+Retry a deadlock or a serialization failure by running the **outermost** transaction again, never a nested one: on SQL Server the error has already ended the whole transaction. [`isDeadlock(error)`](#recognise-a-database-error) recognises all of these errors. An `instanceof DeadlockException` check is not enough: a `40001` raised at COMMIT reaches the caller as pg's raw `DatabaseError`, not as MikroORM's `DeadlockException`.
 
 ```typescript
-import { IConnectionScope, LockNotGrantedError } from '@cleverjs/toolkit'
-
-const RETRYABLE_SQLSTATES = new Set(['40001', '40P01'])
-const SQL_SERVER_DEADLOCK = 1205
-
-function isRetryable(error: unknown): boolean {
-  const candidates = [error, error instanceof Error ? error.cause : undefined]
-  return candidates.some((candidate) => {
-    if (candidate instanceof LockNotGrantedError) return candidate.reason === 'deadlock'
-    const { code, number } = (candidate ?? {}) as { code?: unknown; number?: unknown }
-    return (typeof code === 'string' && RETRYABLE_SQLSTATES.has(code)) || number === SQL_SERVER_DEADLOCK
-  })
-}
+import { IConnectionScope, isDeadlock } from '@cleverjs/toolkit'
 
 async function transactionWithRetry<T>(scope: IConnectionScope, work: () => Promise<T>, attempts = 3): Promise<T> {
   if (scope.isInTransaction()) {
@@ -603,7 +586,7 @@ async function transactionWithRetry<T>(scope: IConnectionScope, work: () => Prom
     try {
       return await scope.transaction(work)
     } catch (error) {
-      if (attempt >= attempts || !isRetryable(error)) {
+      if (attempt >= attempts || !isDeadlock(error)) {
         throw error
       }
     }
@@ -679,6 +662,31 @@ await mailer.sendOrderConfirmation(order) // only after the commit
 
 **Set session options through the driver options** (`driverOptions` with MikroORM), **not with a `SET` query.** tedious sends every request through `sp_executesql`, so a `SET` sent as its own query lasts only for that request: after `em.execute('set xact_abort on')`, the next query still runs with XACT_ABORT OFF.
 
+### Recognise a database error
+
+A service often has to turn "this name already exists" into a clear answer to the user. PostgreSQL and SQL Server report such an error in different fields, and MikroORM, Knex and Kysely wrap it differently. Three functions hide the difference:
+
+| Function | PostgreSQL `code` | SQL Server `number` |
+|---|---|---|
+| `isUniqueViolation(error, constraint?)` | `23505` | `2601`, `2627` |
+| `isForeignKeyViolation(error, constraint?)` | `23503`, `23001` | `547`, except for a CHECK constraint |
+| `isDeadlock(error)` | `40P01`, and `40001` (serialization failure) | `1205`, and a `LockNotGrantedError` with `reason: 'deadlock'` |
+
+```typescript
+import { isUniqueViolation } from '@cleverjs/toolkit'
+
+try {
+  await scope.transaction(() => teamRepo.insert(team))
+} catch (error) {
+  if (isUniqueViolation(error, 'teams_name_unique')) throw new ConflictException('This name is taken')
+  throw error
+}
+```
+
+- **`constraint`** is the name of the constraint or unique index, without the schema. Leave it out to match any. SQL Server gives the name only in the text of its message, so there it was checked with English messages; in some server languages the name is not found and the function returns `false`.
+- **They look inside** `TransactionRolledBackError`, `LockNotGrantedError`, arrays and `AggregateError`, but not inside the `cause` of any other error. A business error of your service that carries the database error as its `cause` is already an answer, not a database error.
+- **On any other database, and for any other value, they return `false`** and never throw, so rethrow the error in that case, as above.
+
 ### Complex reads
 
 `IRepository` is for conditions on one table. For joins, grouping and window functions, write the query in Kysely (MikroORM) or Knex, in a class of its own that takes the scope.
@@ -701,6 +709,10 @@ export class OrderTotalsReader {
   ) {}
 
   public async find(condition: Condition) {
+    return this.filtered(condition).selectAll().orderBy('name').execute()
+  }
+
+  private filtered(condition: Condition) {
     const kysely = this.scope.getConnection().getKysely<IDatabase>()
     const totals = kysely
       .selectFrom('orders')
@@ -710,7 +722,7 @@ export class OrderTotalsReader {
       .as('totals')
 
     const filter = this.conditions.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY).serialize(condition)
-    return filter(kysely.selectFrom(totals)).selectAll().orderBy('name').execute()
+    return filter(kysely.selectFrom(totals))
   }
 }
 
@@ -725,6 +737,25 @@ const reader = new OrderTotalsReader(scope, conditionRegistry)
 - **An error of such a query does not make the transaction rollback-only** (see [What rollback-only does not cover](#what-rollback-only-does-not-cover)). Inside a transaction, do not catch it.
 
 With `KnexConnectionScope`, `scope.getConnection()` is the `Knex` instance or the open transaction. Build the query on it and use `AdapterType.KNEX` for the filter.
+
+#### One page of a complex read
+
+For one table, `findAll({ paginator })` and `listWithPagination` do the paging. For a query of your own, count the rows and read the page from the same filtered query. This method goes into the `OrderTotalsReader` above, with `Paginator` imported from `@cleverjs/toolkit`:
+
+```typescript
+public async findPage(condition: Condition, paginator: Paginator) {
+  const query = this.filtered(condition)
+  if (!paginator.isSkipTotal()) {
+    const { count } = await query.select((eb) => eb.fn.countAll().as('count')).executeTakeFirstOrThrow()
+    paginator.setTotal(Number(count)) // PostgreSQL returns the count as a string
+  }
+  return query.selectAll().orderBy('name').limit(paginator.getLimit()).offset(paginator.getOffset()).execute()
+}
+```
+
+- **SQL Server has no `LIMIT`.** End the query there with `.orderBy('name').offset(paginator.getOffset()).fetch(paginator.getLimit())`.
+- **Sort by something unique**, or add the key as the last sort column. Rows with equal sort values have no fixed order, so a row can appear on two pages or on none.
+- **Run the two queries one after another**, as here, when the method can be called inside a transaction. Outside one, `Promise.all` is fine.
 
 ### Bulk Insert Strategies
 
@@ -748,7 +779,7 @@ Reads the dialect from `knex.client.config.client`:
 |---|---|---|
 | `pg` / `postgresql` | `PostgresBulkInsertStrategy` | `COPY ... FROM STDIN` |
 | `mssql` / `tedious` | `MssqlBulkInsertStrategy` | TDS `BulkLoad` (BCP); schema auto-discovered |
-| anything else | `FallbackBulkInsertStrategy` | Batched `INSERT` (default batch 1000) |
+| anything else | `FallbackBulkInsertStrategy` | Batched `INSERT` (default batch 1000, lowered to [what the database takes](#how-many-rows-one-insert-takes)) |
 
 `KnexRepository.bulkInsert()` resolves automatically; override via `IKnexRepositoryConfig.bulkInsertStrategy`. The strategies acquire the raw `pg.Client` / `tedious.Connection` directly from `knex.client.acquireConnection()`.
 
@@ -767,7 +798,7 @@ An error of `bulkInsert()` after its rows started to be sent (the input stream f
 
 > **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — they would interleave on one connection and corrupt the wire protocol. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
 >
-> **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy closes the (possibly wire-desynced) tedious connection so the pool drops it. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback.
+> **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy marks the (possibly wire-desynced) tedious connection as broken and closes it, so the pool replaces it and the next call works. Knex logs one warning about it: `Connection Error: closed after a failed bulk insert`. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback.
 >
 > **Stream error semantics.** If the source stream errors mid-flow, or a row fails serialization (e.g. a circular reference in a JSON column), `bulkInsert()` rejects with that error and the acquired connection is released — nothing hangs and no unhandled `'error'` event escapes. Postgres `COPY` aborts atomically (no partial rows).
 >
@@ -814,7 +845,7 @@ Selection rules (resolver):
 |---|---|---|
 | `postgres` + `pgPool` | `PostgresCopyBulkInsertStrategy` | `COPY ... FROM STDIN` via `pg-copy-streams`, streamed from the shared `pg.Pool` |
 | `mssql` + `mssqlFactory` | `MssqlBulkLoadBulkInsertStrategy` | TDS `BulkLoad`; schema discovered through Kysely (`KyselyMssqlSchemaInspector`) |
-| anything else | `KyselyChunkedBulkInsertStrategy` (default) | Chunked multi-row `INSERT` via Kysely (default batch 1000) |
+| anything else | `KyselyChunkedBulkInsertStrategy` (default) | Chunked multi-row `INSERT` via Kysely (default batch 1000, lowered to [what the database takes](#how-many-rows-one-insert-takes)) |
 
 Dialect detection reads `kysely.getExecutor().adapter.constructor.name`. Override via the `dialect` field of the resolver deps if needed.
 
@@ -855,6 +886,15 @@ await scope.transaction(async () => {
   await repo.bulkInsert(smallStream)
 })
 ```
+
+#### How many rows one `INSERT` takes
+
+A database limits the parameters of one statement: 65,535 on PostgreSQL, and about 2,100 on SQL Server, which also takes at most 1,000 rows in one `INSERT`. With 3 columns, SQL Server takes 699 rows at once.
+
+- **The batched strategies** lower the batch to this limit, also when you pass your own `batchSize`. Outside a transaction, the batches sent before a failed one stay saved. Call `bulkInsert()` inside `scope.transaction()` to save all rows or none.
+- **`KnexRepository.insertMany()` on SQL Server** splits a larger insert into several statements in one transaction, so either all rows are saved or none. On other databases `insertMany()` sends one statement, and the database rejects it above its limit.
+- **A SQL Server table with a trigger** does not let a repository read the saved rows back in the same statement and fails with error `334`, with any number of rows. With an insert trigger, `insert()` and `insertMany()` fail. With an update trigger, `KnexRepository.updateOne()` and `updateById()` fail, while `update()` works. For `MikroRepository`, set `hasTriggers: true` on the entity, and inserts work.
+- **A long `$in` list is not split.** On SQL Server, a query of `KnexRepository`, or `MikroRepository.stream()`, fails above about 2,098 values.
 
 ### Listing with Pagination
 
@@ -963,7 +1003,7 @@ Engine-bound code is split into per-engine subpaths so each peer dependency stay
 
 | Subpath | Contents | Required at import | Required at call |
 |---|---|---|---|
-| `@cleverjs/toolkit` | Engine-agnostic: `IRepository`, `IConnectionScope`, `ITransactionLock`, `TransactionRolledBackError`, `LockNotGrantedError`, `IBulkInsertStrategy` (contract), `FieldMapper`, `IdentityMapper`, `MikroFieldMapper`, `MikroIdentityMapper`, `Paginator`, `Cloner`, helpers, type guards, `listWithPagination` | none | none |
+| `@cleverjs/toolkit` | Engine-agnostic: `IRepository`, `IConnectionScope`, `ITransactionLock`, `TransactionRolledBackError`, `LockNotGrantedError`, `isUniqueViolation`, `isForeignKeyViolation`, `isDeadlock`, `IBulkInsertStrategy` (contract), `FieldMapper`, `IdentityMapper`, `MikroFieldMapper`, `MikroIdentityMapper`, `Paginator`, `Cloner`, helpers, type guards, `listWithPagination` | none | none |
 | `@cleverjs/toolkit/knex` | `KnexRepository`, `KnexConnectionScope`, `PostgresBulkInsertStrategy`, `MssqlBulkInsertStrategy`, `FallbackBulkInsertStrategy`, `MssqlSchemaInspector`, `resolveBulkInsertStrategy`, `resolveTediousDataType` | none | `knex` (you construct it); `pg-copy-streams` for postgres bulk, `tedious` for mssql bulk |
 | `@cleverjs/toolkit/mikro` | `MikroRepository`, `MikroConnectionScope`, `KyselyChunkedBulkInsertStrategy`, `PostgresCopyBulkInsertStrategy`, `MssqlBulkLoadBulkInsertStrategy`, `KyselyMssqlSchemaInspector`, `detectKyselyDialect`, `resolveMikroBulkInsertStrategy` | `@mikro-orm/core`, `kysely` | `pg-copy-streams` for postgres COPY, `tedious` for mssql BulkLoad |
 | `@cleverjs/toolkit/objects` | Object helpers only (`removeNullish`, `removeUndefined`, etc.) | none | none |
@@ -996,7 +1036,7 @@ Raise every `@mikro-orm/*` package of the service together, to the same version:
 
 1. **A `try/catch` or `.catch()` around a repository call inside `scope.transaction()`.** In 3.x, a caught error could commit the rest of the transaction on SQL Server, or report success for a commit that saved nothing on PostgreSQL. In 4.0 the transaction becomes rollback-only and ends in `TransactionRolledBackError`; nothing is committed. Rethrow the error, or [nest the step in its own `scope.transaction()`](#survive-an-error-nest-the-step-in-its-own-scopetransaction). The [ESLint rule below](#find-the-patterns-with-eslint) finds these places.
 2. **Unit tests that give `MikroRepository` a mocked `EntityManager`** (MikroORM), for example through a stub scope. Each call now uses `em.fork({ clear: true, keepTransactionContext: true })`, `em.getTransactionContext()` and the fork's `getUnitOfWork(false).getIdentityMap()`. A mock without them fails, for example with `fork is not a function`.
-3. **Error handlers that pick the response by the error class** (a unique violation → 409, and the like) around `scope.transaction()`. Where the callback caught the database error, they now get `TransactionRolledBackError`, with the database error in `cause`. Look at `cause` too, as the retry example does. With MikroORM, the `cause` from `stream()` and `bulkInsert()` is the raw driver error, not a `DriverException`. A refused `scope.lock()` gives a `LockNotGrantedError`.
+3. **Error handlers that pick the response by the error class** (a unique violation → 409, and the like) around `scope.transaction()`. Where the callback caught the database error, they now get `TransactionRolledBackError`, with the database error in `cause`. Look at `cause` too, or use [`isUniqueViolation()` and the like](#recognise-a-database-error) (since 4.1), which do. With MikroORM, the `cause` from `stream()` and `bulkInsert()` is the raw driver error, not a `DriverException`. A refused `scope.lock()` gives a `LockNotGrantedError`.
 4. **`Promise.all` and the like over repository calls inside a transaction.** See [Rules for code inside a transaction](#rules-for-code-inside-a-transaction). The ESLint rule finds direct uses.
 5. **Retries.** A retry of a deadlock or a serialization failure must run the outermost transaction again, match the codes on the error and its `cause`, and build its data again on each attempt. See [Retry deadlocks and serialization failures](#retry-deadlocks-and-serialization-failures).
 6. **Code that expects one object per related row** (MikroORM). Two reads now return two objects for the same related row. Compare by primary key.
