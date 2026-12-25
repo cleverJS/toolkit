@@ -12,6 +12,7 @@ export { IConnectionScope, IsolationLevel, TransactionOptions } from './infrastr
 export { TransactionRolledBackError } from './infrastructure/scope/TransactionRolledBackError'
 export { ITransactionLock } from './infrastructure/scope/ITransactionLock'
 export { LockNotGrantedError } from './infrastructure/scope/LockNotGrantedError'
+export { isDeadlock, isForeignKeyViolation, isUniqueViolation } from './infrastructure/database-errors'
 
 // Bulk Insert (engine-agnostic contract only — concrete strategies live in ./knex and ./mikro)
 export { IBulkInsertStrategy, IBulkInsertOptions } from './infrastructure/bulk-insert/IBulkInsertStrategy'
