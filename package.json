@@ -42,6 +42,12 @@
       "import": "./dist/objects.js",
       "default": "./dist/objects.js"
     },
+    "./streams": {
+      "types": "./dist/types/streams.d.ts",
+      "require": "./dist/streams.js",
+      "import": "./dist/streams.js",
+      "default": "./dist/streams.js"
+    },
     "./package.json": "./package.json"
   },
   "typesVersions": {
@@ -54,6 +60,9 @@
       ],
       "objects": [
         "dist/types/objects.d.ts"
+      ],
+      "streams": [
+        "dist/types/streams.d.ts"
       ]
     }
   },

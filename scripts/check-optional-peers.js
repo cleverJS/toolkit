@@ -30,6 +30,7 @@ const OPTIONAL_PEERS = ['@mikro-orm/core', 'knex', 'kysely', 'pg', 'pg-copy-stre
 const MATRIX = {
   'index.js': [],
   'objects.js': [],
+  'streams.js': [],
   // KnexRepository is generic over the `Knex` type only; the driver is supplied by the caller.
   'knex.js': [],
   // MikroRepository is built on MikroORM's EntityManager and its Kysely query builder —

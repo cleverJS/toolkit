@@ -144,3 +144,46 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
     throw err
   }
 }
+
+function takesNoMoreRows(stream: Writable): Error {
+  if (stream.errored) {
+    return stream.errored
+  }
+  return stream.writableEnded
+    ? Object.assign(new Error('The stream was ended, no more rows can be written'), { code: 'ERR_STREAM_WRITE_AFTER_END' })
+    : Object.assign(new Error('The stream was closed, no more rows can be written'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
+}
+
+function drainedOrFailed(stream: Writable): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const stopListening = (): void => {
+      stream.off('drain', onDrain)
+      stream.off('error', onError)
+      stream.off('finish', onEnd)
+      stream.off('close', onEnd)
+    }
+    const onDrain = (): void => {
+      stopListening()
+      resolve()
+    }
+    const onError = (error: Error): void => {
+      stopListening()
+      reject(error)
+    }
+    const onEnd = (): void => onError(takesNoMoreRows(stream))
+    stream.on('drain', onDrain)
+    stream.on('error', onError)
+    stream.on('finish', onEnd)
+    stream.on('close', onEnd)
+  })
+}
+
+export async function writeRow(stream: Writable, row: unknown): Promise<void> {
+  if (stream.errored || stream.writableEnded || stream.destroyed) {
+    throw takesNoMoreRows(stream)
+  }
+  const hasRoom: boolean | undefined = stream.write(row)
+  if (hasRoom === false) {
+    await drainedOrFailed(stream)
+  }
+}
