@@ -283,6 +283,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     const mapping = this.#buildFieldMapping(sample)
     const entityStream = this.#createEntityStream(replayStream)
 
+    await level?.admitCall()
     const strategy = this.config.bulkInsertStrategy ?? (this.#resolvedBulkInsertStrategy ??= resolveBulkInsertStrategy(this.knex))
     return KnexRepository.#reportingFailure(level, () =>
       strategy.execute(this.knex, entityStream, {

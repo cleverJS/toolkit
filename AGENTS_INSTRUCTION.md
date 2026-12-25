@@ -20,6 +20,9 @@ import { MikroRepository, MikroConnectionScope, resolveMikroBulkInsertStrategy, 
 
 // Object helpers only
 import { removeNullish, removeUndefined, ... } from '@cleverjs/toolkit/objects'
+
+// Stream helpers only
+import { writeRow, peekAndReplayStream } from '@cleverjs/toolkit/streams'
 ```
 
 > Engine-bound symbols (`KnexRepository`, `MikroRepository`, `KnexConnectionScope`, `MikroConnectionScope`, all concrete bulk-insert strategies) are **not** exported from the root barrel `@cleverjs/toolkit` — import from `/knex` or `/mikro` subpath so peers stay optional.
@@ -239,7 +242,8 @@ interface IConnectionScope<TConnection = unknown> {
 Rules for code inside `scope.transaction()` (details and examples: README, "Connection Scope (Transactions)"):
 
 - Let a database error propagate or rethrow it; to go on after an error, run the step in a nested `scope.transaction()` and catch outside it.
-- No parallel repository or `lock()` calls (`Promise.all` / `allSettled` / `any` / `race`). Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
+- No parallel repository or `lock()` calls (`Promise.all` / `allSettled` / `any` / `race`), and await every call. Parallel reads are safe but gain nothing (`listWithPagination` runs `findAll` and `count` in parallel).
+- `KnexConnectionScope` on SQL Server (4.1) keeps the calls of a transaction, raw ones included, on its own connection, one after another (except `bulkInsert()`, which fails when another call runs). Callback returns: running and waiting statements are finished and committed; the rest of a call with several statements (`updateOne()`, `updateById()`, a large `insertMany()`) is refused with `This transaction has ended, so this call was not sent`, and the commit can go through without it; open raw knex streams are cancelled. Nest with `scope.transaction()`, never with `getConnection().transaction()`. Callback throws, or a nested transaction fails: the running call is cancelled and its promise rejects (unhandled, that ends the process); waiting calls of the failed level are not sent. A call after the connection closed or the server ended the transaction rejects with `... so this call was not sent`. Never run outer calls in parallel with a nested transaction: they are rolled back with it.
 - Do not call other methods of the same transaction while a `stream()` is being read (hangs on large results). A stream stopped early is read to the end before the next call and the commit; a never-read stream only at the commit.
 - `bulkInsert()` destroys the stream it was given when it fails; build that stream with `pipeline()`, not `.pipe()`. On SQL Server pass `KnexRepository.stream()`, not a raw `knex(...).stream()`: after a raw one is destroyed, the next query can hang. Outside a transaction, stopping a Knex `stream()` early on SQL Server still receives the remaining rows: limit the query instead.
 - Retry deadlocks and serialization failures by running the outermost transaction again when `isDeadlock(error)` is true; build the written data again on each attempt.
@@ -317,7 +321,7 @@ function resolveBulkInsertStrategy(knex: Knex): IBulkInsertStrategy<Knex>
 
 `KnexRepository.bulkInsert()` resolves automatically; override via `IKnexRepositoryConfig.bulkInsertStrategy`.
 
-**Transaction semantics** — inside `scope.transaction()` knex hands the strategy the transaction's *pinned* connection (`acquireConnection()` returns that single connection; `releaseConnection()` is a no-op), so `COPY` / `BulkLoad` run on the transaction's own session and commit/roll back **atomically** with it — there is no separate auto-committing connection. A `bulkInsert()` error after its first row was read (input stream, hook or mapper on a later row, strategy) makes the transaction rollback-only; an error before anything is sent does not. Caveat: a transaction pins one connection, so never run `bulkInsert()` concurrently with other repo calls in the same transaction (await sequentially) — concurrent use corrupts the wire protocol. MSSQL: a failed `BulkLoad` marks a *pooled* connection as broken and closes it, so the pool replaces it and the next call works, but a *transaction-pinned* connection is left open for the transaction's rollback to clean up.
+**Transaction semantics** — inside `scope.transaction()` knex hands the strategy the transaction's *pinned* connection (`acquireConnection()` returns that single connection; `releaseConnection()` is a no-op), so `COPY` / `BulkLoad` run on the transaction's own session and commit/roll back **atomically** with it — there is no separate auto-committing connection. A `bulkInsert()` error after its first row was read (input stream, hook or mapper on a later row, strategy) makes the transaction rollback-only; an error before anything is sent does not. Caveat: a transaction pins one connection, so never run `bulkInsert()` concurrently with other repo calls in the same transaction (await sequentially) — concurrent use corrupts the wire protocol. MSSQL: a failed `BulkLoad` marks a *pooled* connection as broken and closes it, so the pool replaces it and the next call works, but a *transaction-pinned* connection is left open for the transaction's rollback to clean up: `bulkInsert()` rejects once the server has ended the load, and closes the connection only when the server does not answer for 15 s (or `timeout`, if longer).
 
 ### 3.2 MikroRepository side (`IMikroBulkInsertStrategy`)
 
@@ -511,9 +515,20 @@ convertToBoolean(v: any): boolean
 //   'no'/'n'/'false'/'f'/'0'/'null'/'undefined' → false; else throws
 ```
 
-### Streams
+### Streams (`@cleverjs/toolkit/streams`; `peekAndReplayStream` also from the root)
 
 ```ts
+async function writeRow(stream: Writable, row: unknown): Promise<void>
+// Writes one row, resolves when the next one may be written (waits for 'drain').
+// Rejects when the stream is closed, ended or failed, before or during the wait: the stream's own error,
+//   or code ERR_STREAM_PREMATURE_CLOSE / ERR_STREAM_WRITE_AFTER_END.
+// Never ends or destroys the stream; the stream still needs an 'error' listener.
+// Use it instead of once('drain'), which waits for ever when the stream is closed.
+// Join the stream to its consumer with pipeline(), never .pipe(): .pipe() does not close the stream when the
+//   consumer leaves, and writeRow() then waits for ever. It also waits for ever on a stream made with
+//   emitClose: false, and on an HTTP/2 compatibility response whose client left between two rows.
+// To move a whole iterable or stream, use pipeline() of node:stream/promises instead.
+
 async function peekAndReplayStream<T>(
   originalStream: Readable
 ): Promise<{ first: T; replayStream: PassThrough }>

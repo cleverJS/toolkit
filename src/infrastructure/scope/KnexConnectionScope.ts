@@ -27,13 +27,28 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
     const outer = this.als.getStore()
     const outerLevel = outer ? KnexTransactionLevel.of(outer) : undefined
     await outerLevel?.admitCall()
+    const opened: { level?: KnexTransactionLevel } = {}
     try {
-      return await (outer ?? this.knex).transaction(
-        (trx) => KnexTransactionLevel.open(trx).run(() => this.als.run(trx, fn)),
-        options?.isolationLevel ? { isolationLevel: options.isolationLevel } : undefined
-      )
-    } catch (error) {
-      if (outer && outerLevel && knexDialectOf(outer) === 'mssql') {
+      const failure: { afterOuterEnded?: unknown } = {}
+      const value = await (outer ?? this.knex)
+        .transaction(
+          (trx) => {
+            opened.level = KnexTransactionLevel.open(trx, outerLevel)
+            return this.#runLevel(opened.level, () => this.als.run(trx, fn), failure)
+          },
+          options?.isolationLevel ? { isolationLevel: options.isolationLevel } : undefined
+        )
+        .finally(() => opened.level?.settled())
+      if ('afterOuterEnded' in failure) {
+        throw failure.afterOuterEnded
+      }
+      return value as T
+    } catch (rejection) {
+      if (knexDialectOf(this.knex) !== 'mssql') {
+        throw rejection
+      }
+      const error = KnexConnectionScope.#errorBeforeRollback(rejection)
+      if (outer && outerLevel) {
         await outerLevel.failIfServerEndedTransaction(() => KnexConnectionScope.#isTransactionOpen(outer), error)
       }
       throw error
@@ -58,8 +73,24 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
     )
   }
 
+  static #errorBeforeRollback(rejection: unknown): unknown {
+    return (rejection as { originalError?: unknown } | undefined)?.originalError ?? rejection
+  }
+
   static async #isTransactionOpen(transaction: Knex.Transaction): Promise<boolean> {
     const rows = await transaction.raw<{ trancount: number }[]>('select @@trancount as trancount')
     return rows[0]?.trancount > 0
+  }
+
+  async #runLevel<T>(level: KnexTransactionLevel, fn: () => Promise<T>, failure: { afterOuterEnded?: unknown }): Promise<T | undefined> {
+    try {
+      return await level.run(fn)
+    } catch (error) {
+      if (level.hasOuterEnded) {
+        failure.afterOuterEnded = error
+        return undefined
+      }
+      throw error
+    }
   }
 }

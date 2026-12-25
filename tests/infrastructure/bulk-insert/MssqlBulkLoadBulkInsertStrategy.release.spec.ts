@@ -9,6 +9,7 @@ import {
   ILedger,
   isSqlServerConfigured,
   itemsStream,
+  itemsStreamFailingAfter,
   itemsThrough,
   openLedger,
   rejectionOf,
@@ -20,7 +21,7 @@ import { openTediousConnection } from '../support/tediousConnection'
 const ANSWER_MS = 3000
 
 class PoolOfOne implements ITediousConnectionFactory {
-  public readonly released: { connection: ITediousConnection; error: unknown }[] = []
+  public readonly released: { connection: ITediousConnection; error: unknown; state?: string }[] = []
   readonly #events = new EventEmitter()
   #busy = false
 
@@ -36,7 +37,7 @@ class PoolOfOne implements ITediousConnectionFactory {
   }
 
   public release(connection: ITediousConnection, error?: unknown): void {
-    this.released.push({ connection, error })
+    this.released.push({ connection, error, state: connection.state?.name })
     if (error) {
       this.close()
     }
@@ -103,6 +104,20 @@ describe.skipIf(!isSqlServerConfigured())('MssqlBulkLoadBulkInsertStrategy over 
     expect(error).toMatchObject({ number: 2601 })
     expect(pool.released).toHaveLength(1)
     expect(pool.released[0].error).toBe(error)
+    expect(await committedCodes(ledger)).toEqual([])
+  })
+
+  it('a load whose input fails releases its connection once, with the error the caller gets, when the connection can take the next request', async () => {
+    const failure = new Error('input failed')
+    pool = new PoolOfOne()
+    const items = itemsThrough(ledger, new MssqlBulkLoadBulkInsertStrategy({ factory: pool }))
+
+    const error = await rejectionOf(items.bulkInsert(itemsStreamFailingAfter<IItem>(5000, failure)))
+
+    expect(error).toBe(failure)
+    expect(pool.released).toHaveLength(1)
+    expect(pool.released[0].error).toBe(failure)
+    expect(pool.released[0].state).toBe('LoggedIn')
     expect(await committedCodes(ledger)).toEqual([])
   })
 

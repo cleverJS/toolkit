@@ -51,7 +51,7 @@ export interface IMssqlBulkLoadOptions {
    */
   inspector?: IMssqlSchemaInspector
 
-  /** BulkLoad request timeout in ms. `0` (tedious default) inherits the connection's `requestTimeout`. */
+  /** BulkLoad request timeout in ms. `0` means no limit. Leave it out to use the connection's `requestTimeout`. */
   timeout?: number
 
   /** tedious BulkLoad behavior flags — see `Options` in `tedious/lib/bulk-load.d.ts`. */

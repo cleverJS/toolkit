@@ -15,7 +15,7 @@ interface IKnexPooledConnection extends ITediousConnection {
 
 export interface IMssqlBulkInsertStrategyOptions {
   /**
-   * BulkLoad request timeout in ms. `0` (tedious default) falls back to the
+   * BulkLoad request timeout in ms. `0` means no limit. Leave it out to use the
    * connection's `requestTimeout`.
    */
   timeout?: number
@@ -44,7 +44,7 @@ export interface IMssqlBulkInsertStrategyOptions {
    *
    * Not invoked when the BulkLoad runs on a connection pinned to a
    * `KnexConnectionScope` transaction: that connection is owned by the
-   * transaction and is neither closed nor poisoned (its rollback handles it).
+   * transaction and is not poisoned (its rollback handles it).
    */
   onError?: (connection: unknown, err: unknown) => void
 }
@@ -81,7 +81,8 @@ export interface IMssqlBulkInsertStrategyOptions {
  * the transaction-pinned connection above: it belongs to the surrounding
  * transaction, so the strategy leaves it open on error and lets the
  * transaction's rollback clean up — closing it would tear down the
- * transaction's connection and break knex's own rollback.
+ * transaction's connection and break knex's own rollback. Only `runBulkLoad`
+ * closes it, when the server does not answer after a failed load.
  */
 export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
   private readonly schemaCache = new Map<string, IMssqlColumnDescriptor[]>()

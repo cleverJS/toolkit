@@ -542,7 +542,7 @@ If the nested callback catches a database error itself and returns, the nested `
 
 **Let a database error propagate, or rethrow it.** A caught error does not let the transaction commit; it ends in `TransactionRolledBackError`. To go on after an error, [nest the step](#survive-an-error-nest-the-step-in-its-own-scopetransaction). The ESLint rule in [Migrating from 3.x to 4.0](#find-the-patterns-with-eslint) finds `try/catch` and `.catch()` in transaction callbacks.
 
-**Do not run repository calls or `scope.lock()` in parallel inside a transaction** (`Promise.all`, `Promise.allSettled`, `Promise.any`, `Promise.race` and the like). A transaction has one connection, so the calls gain nothing. On SQL Server they are also unsafe. When one call fails with an error that ends the transaction (1205, 245, 3998), a write queued behind it is committed outside the transaction, and the caller still gets an error: the database error, or `TransactionRolledBackError` when the code caught it. This was seen with MikroORM; it is the same as in 3.1.1, and 4.0 does not prevent it. With Knex on SQL Server, two `stream()` calls open at once in one transaction hang that transaction for good, and it keeps its locks (knex 3.3.0 does not start the next queued request; the same in 3.1.1).
+**Do not run repository calls or `scope.lock()` in parallel inside a transaction** (`Promise.all`, `Promise.allSettled`, `Promise.any`, `Promise.race` and the like). A transaction has one connection, so the calls gain nothing. With MikroORM on SQL Server they are also unsafe. When one call fails with an error that ends the transaction (1205, 245, 3998), a write queued behind it is committed outside the transaction, and the caller still gets an error: the database error, or `TransactionRolledBackError` when the code caught it. It is the same as in 3.1.1, and 4.x does not prevent it. `KnexConnectionScope` prevents it since 4.1, see [Knex on SQL Server](#knex-on-sql-server-calls-that-still-run-when-a-transaction-ends).
 
 ```typescript
 // Not this
@@ -570,6 +570,22 @@ await scope.transaction(async () => {
   await orderRepo.updateById(id, { status: 'picked' })
 })
 ```
+
+#### Knex on SQL Server: calls that still run when a transaction ends
+
+Await every call you make in a transaction. This section says what happens to the calls you did not await, or started in parallel.
+
+Since 4.1 `KnexConnectionScope` sends the calls of a transaction only on the connection of that transaction, one after another, raw queries through `scope.getConnection()` included. Only `bulkInsert()` does not wait its turn: it fails when another call runs. Knex itself keeps one waiting list for all SQL Server connections of the process ([knex issue 6589](https://github.com/knex/knex/issues/6589)). Before 4.1, a call that waited there could run on another connection, and its row stayed after the transaction had rolled back.
+
+- **The callback returns.** The scope waits for the statements that already run or wait, and commits them. If one of a repository fails, the transaction rolls back. The scope does not wait for the rest of a call that sends several statements, such as `updateOne()`, `updateById()` or a large `insertMany()`. That rest is refused with `This transaction has ended, so this call was not sent`, and the transaction can commit without it. A raw knex stream that is still open is cancelled. With XACT_ABORT ON, cancelling ends the transaction, so the commit then fails.
+- **The callback throws.** The running call is cancelled, and the waiting ones are not sent. Their promises reject. When nobody handles such a rejection, Node.js ends the process by default.
+- **A nested transaction fails.** A call of the outer transaction that runs at that moment is cancelled too. An outer call that has already finished while the nested transaction was open is rolled back with it, although it reported success. So do not run outer calls in parallel with a nested transaction.
+- **The connection is closed, or SQL Server has ended the transaction.** A later call is not sent, and the transaction rolls back. The call rejects with a text that ends in `so this call was not sent`, or, after a failed repository call, with [`TransactionRolledBackError`](#what-scopetransaction-guarantees-rollback-only).
+- **SQL Server does not answer the cancel for 15 seconds.** The scope closes the connection, and the pool opens a new one.
+
+Open a nested transaction with `scope.transaction()`, not with `scope.getConnection().transaction()`. In a savepoint that knex opened itself, a call that waits behind a failed one is not rolled back with it, and the outer transaction saves it.
+
+The scope replaces some internal methods of knex's transaction client for this. With a knex version that does not have them, `scope.transaction()` fails with an error that says so.
 
 #### Retry deadlocks and serialization failures
 
@@ -757,6 +773,53 @@ public async findPage(condition: Condition, paginator: Paginator) {
 - **Sort by something unique**, or add the key as the last sort column. Rows with equal sort values have no fixed order, so a row can appear on two pages or on none.
 - **Run the two queries one after another**, as here, when the method can be called inside a transaction. Outside one, `Promise.all` is fine.
 
+#### Read a very large result
+
+A stream keeps its connection until the last row is taken, and after a break it starts again from the first row. For a short read that is right. For a long one, choose by what you need:
+
+| Use | When |
+|---|---|
+| `stream()` | reading and writing the rows takes up to about a minute |
+| Parts by the last key | it takes longer, it must go on after a restart, or a client asks for part after part over HTTP |
+| A copy of the result: a file, or a table of its own | all rows must show one moment, or a slow client downloads everything |
+
+**Parts by the last key.** Read a limited number of rows sorted by a unique key, then ask for the rows after the last key you have. Nothing is kept between two parts: no connection, no transaction, no cursor. Any instance of the service can go on from the last key.
+
+```typescript
+import { ConditionBuilder } from '@cleverjs/condition-builder'
+import { IRepository, Paginator } from '@cleverjs/toolkit'
+
+const PART = 10_000
+
+async function* allOrders(orders: IRepository<IOrder, 'id'>): AsyncGenerator<IOrder> {
+  let last: IOrder | undefined
+  for (;;) {
+    const part: IOrder[] = await orders.findAll({
+      condition: last && ConditionBuilder.create({ id: { $gt: last.id } }).build(),
+      sort: { id: 'asc' },
+      paginator: new Paginator({ perPage: PART }),
+    })
+    yield* part
+    if (part.length < PART) return
+    last = part.at(-1)
+  }
+}
+```
+
+- **The parts do not show one moment.** Rows can change between two parts. With a key that never changes, every row that exists the whole time comes exactly once. With a sort by a value that changes, a row can be missed or come twice.
+- **The key must be unique.** Usually it is the primary key; for a report it is the columns of its `GROUP BY`. For another sort, add the primary key as the last column and compare all columns of the sort. If no set of columns is unique, use a stream or a copy with row numbers.
+- **Do not use `OFFSET` for this.** Each part reads all rows before it again, and one deleted row makes it skip another.
+- **Call it outside a transaction**, or the connection stays taken for the whole read.
+- **When the key goes to a client,** check what comes back, and apply the filter and the access rights again on each request.
+
+These keys lose rows without an error:
+
+- **A time as a JavaScript `Date`.** It has milliseconds, the column often has more. Take the value as text from the database.
+- **`NULL` in a sort column.** `>` never matches it. Sort nulls last, and write a second condition for them.
+- **`varchar` on SQL Server.** The driver sends text as `nvarchar`, which can sort in another order, for example with hyphens. Write `cast(? as varchar(n))` with the length of the column. It also lets SQL Server use the index.
+
+**A copy of the result.** Read everything in one statement into a file, or into a table with a row number, and give it out from there. Remove the copy later, also after a crash. If several queries must show the same moment, run them in one `scope.transaction()`: `repeatable read` on PostgreSQL. On SQL Server that level is no snapshot and locks what it has read; use `serializable` for a short read.
+
 ### Bulk Insert Strategies
 
 The toolkit has **two parallel families** of bulk insert strategies — one for each repository — because MikroORM v7 dropped Knex in favor of Kysely. Both repositories call `bulkInsert()` on the `IRepository` interface; what differs is how they reach the database driver underneath.
@@ -800,9 +863,9 @@ An error of `bulkInsert()` after its rows started to be sent (the input stream f
 
 > **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — they would interleave on one connection and corrupt the wire protocol. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
 >
-> **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy marks the (possibly wire-desynced) tedious connection as broken and closes it, so the pool replaces it and the next call works. Knex logs one warning about it: `Connection Error: closed after a failed bulk insert`. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback.
+> **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy marks the (possibly wire-desynced) tedious connection as broken and closes it, so the pool replaces it and the next call works. Knex logs one warning about it: `Connection Error: closed after a failed bulk insert`. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback. Everywhere, also in the MikroORM strategy, `bulkInsert()` rejects only when the server has ended the load, because a rollback sent earlier is refused. If the server does not answer for 15 seconds (or for the strategy's `timeout`, when that is longer), the strategy closes the connection. `scope.transaction()` still rejects with the error of your callback. When the driver refuses a value, the error says why: `Column "price": Invalid number.` It leaves the value out, because errors end up in logs. SQL Server's own errors reach you unchanged, and the one for a duplicate key (2601, 2627) shows the key. A text that is too long is the server's error 4815, which gives the position of the column; its `number` is on the error's `cause`. Before 4.1, a load that failed on its input stream, a hook or the mapper left the transaction open with its locks, and the next call could run inside it.
 >
-> **Stream error semantics.** If the source stream errors mid-flow, or a row fails serialization (e.g. a circular reference in a JSON column), `bulkInsert()` rejects with that error and the acquired connection is released — nothing hangs and no unhandled `'error'` event escapes. Postgres `COPY` aborts atomically (no partial rows).
+> **Stream error semantics.** If the source stream errors mid-flow, or a row fails serialization (e.g. a circular reference in a JSON column), `bulkInsert()` rejects with that error and the acquired connection is released, and no unhandled `'error'` event escapes. A source that stops giving rows without an error is not noticed: on SQL Server the load then ends with the strategy's `timeout`, or without one with the driver's `requestTimeout`. When the one that applies is `0`, or while another session locks the table, it can wait much longer, so give the source a timeout of its own. Postgres `COPY` aborts atomically (no partial rows).
 >
 > **Empty strings (Postgres COPY).** The CSV serializer quotes empty strings, so `''` round-trips as `''` — only `null`/`undefined` become SQL `NULL`.
 
@@ -981,13 +1044,56 @@ isEmptyObject({ a: new Date() })                   // false — class instances 
 intersect(new Set([1, 2]), new Set([2, 3]))        // Set { 2 }
 ```
 
+### Streams
+
+Two functions for code that works with Node.js streams, in the `@cleverjs/toolkit/streams` subpath. It needs no peer dependency.
+
+**`writeRow(stream, row)`** writes one row and waits until the stream can take the next one. When the consumer is slow, your code waits instead of filling the memory. When the stream is closed or has failed, the call rejects, so a loop stops at that row:
+
+```typescript
+import { PassThrough } from 'stream'
+import { pipeline } from 'stream/promises'
+import { writeRow } from '@cleverjs/toolkit/streams'
+
+async function fill(output: PassThrough, orders: AsyncIterable<IOrder>): Promise<void> {
+  try {
+    await writeRow(output, 'id;total\n')
+    for await (const order of orders) {
+      if (order.total > 0) {
+        await writeRow(output, `${order.id};${order.total}\n`)
+      }
+    }
+    output.end()
+  } catch (error) {
+    output.destroy(error as Error)
+  }
+}
+
+const output = new PassThrough()
+void fill(output, orders)          // not awaited: it ends only when somebody reads
+await pipeline(output, response)   // closes `output` when the client leaves
+```
+
+Waiting by hand, with `once('drain', …)` or `await once(stream, 'drain')`, never ends when the stream is closed during the wait: `drain` does not come any more.
+
+- **Join the stream to its consumer with `pipeline()`, not with `.pipe()`.** `.pipe()` does not close your stream when the consumer leaves or fails, so `writeRow()` waits for ever.
+- **Use `pipeline(rows, stream)` alone when you only move rows** from an iterable or a stream into another stream. It waits, stops and closes the source by itself. `writeRow()` is for code that writes row by row inside its own logic.
+- **It rejects with the error of the stream.** If the stream has none, the error has the `code` that Node.js uses: `ERR_STREAM_PREMATURE_CLOSE` when the stream was closed, `ERR_STREAM_WRITE_AFTER_END` when it was ended.
+- **It does not end or destroy the stream,** and the stream still needs an `error` listener: a write can fail after its call has resolved. `pipeline()` on the reading side is such a listener.
+- **It cannot notice every end.** A stream made with `emitClose: false` that is destroyed without an error during the wait sends no event, and an HTTP/2 response of Node's compatibility API does not show that the client left between two rows. In both cases the call waits for ever.
+
+**`peekAndReplayStream(stream)`** reads the first item and gives back a stream with all items, the first one included. It is also exported from `@cleverjs/toolkit`.
+
+```typescript
+import { peekAndReplayStream } from '@cleverjs/toolkit/streams'
+
+const { first, replayStream } = await peekAndReplayStream(sourceStream)
+```
+
 ### Other Utilities
 
 ```typescript
-import { peekAndReplayStream, convertToBoolean } from '@cleverjs/toolkit'
-
-// Peek at first item of a stream without consuming it
-const { first, replayStream } = await peekAndReplayStream(sourceStream)
+import { convertToBoolean } from '@cleverjs/toolkit'
 
 // Parse boolean from various formats
 convertToBoolean('yes')   // true
@@ -1009,12 +1115,13 @@ Engine-bound code is split into per-engine subpaths so each peer dependency stay
 | `@cleverjs/toolkit/knex` | `KnexRepository`, `KnexConnectionScope`, `PostgresBulkInsertStrategy`, `MssqlBulkInsertStrategy`, `FallbackBulkInsertStrategy`, `MssqlSchemaInspector`, `resolveBulkInsertStrategy`, `resolveTediousDataType` | none | `knex` (you construct it); `pg-copy-streams` for postgres bulk, `tedious` for mssql bulk |
 | `@cleverjs/toolkit/mikro` | `MikroRepository`, `MikroConnectionScope`, `KyselyChunkedBulkInsertStrategy`, `PostgresCopyBulkInsertStrategy`, `MssqlBulkLoadBulkInsertStrategy`, `KyselyMssqlSchemaInspector`, `detectKyselyDialect`, `resolveMikroBulkInsertStrategy` | `@mikro-orm/core`, `kysely` | `pg-copy-streams` for postgres COPY, `tedious` for mssql BulkLoad |
 | `@cleverjs/toolkit/objects` | Object helpers only (`removeNullish`, `removeUndefined`, etc.) | none | none |
+| `@cleverjs/toolkit/streams` | `writeRow`, `peekAndReplayStream` | none | none |
 
 **Import-time vs. call-time.** Only `/mikro` has load-time peers, and only the two that are structurally part of it: MikroORM's `EntityManager` and the Kysely query builder it exposes via `em.getKysely()`. Every *driver* peer — `tedious`, `pg`, `pg-copy-streams` — is resolved on first use inside the strategy that needs it, so a Postgres-only service can import `/mikro` without an MSSQL driver installed, and an MSSQL-only service can import it without `pg-copy-streams`. Reaching a driver-backed code path without its peer throws a message naming the feature and the install command instead of a bare `MODULE_NOT_FOUND` pointing at package internals.
 
 This is a contract, not a convention: `pnpm check:peers` loads every built entry with each optional peer's resolution forced to fail and asserts the matrix above. It runs in CI after the build, because a single top-level value import anywhere in a barrel's graph silently makes that peer mandatory for every consumer of the entry. When adding an engine-bound module, load its driver through `loadOptionalPeer` (`src/infrastructure/bulk-insert/shared/optionalPeer.ts`) and keep type-only imports written as `import type`.
 
-**ES modules.** The package is CommonJS, and since 4.1 named imports from an ES module work in all four entries: `import { Paginator } from '@cleverjs/toolkit'`. Before 4.1 they passed `tsc` and failed when the service started. `import` and `require` load the same copy, which transactions depend on. `pnpm check:esm` checks this on the built package and runs in CI after the build. `@cleverjs/condition-builder` 2.0.0 still has the old problem: from an ES module write `import conditionBuilder from '@cleverjs/condition-builder'` and take the names from it.
+**ES modules.** The package is CommonJS, and since 4.1 named imports from an ES module work in every entry: `import { Paginator } from '@cleverjs/toolkit'`. Before 4.1 they passed `tsc` and failed when the service started. `import` and `require` load the same copy, which transactions depend on. `pnpm check:esm` checks this on the built package and runs in CI after the build. `@cleverjs/condition-builder` 2.0.0 still has the old problem: from an ES module write `import conditionBuilder from '@cleverjs/condition-builder'` and take the names from it.
 
 ## Migrating from 3.x to 4.0
 
@@ -1095,7 +1202,7 @@ const transactionRules = {
       {
         selector: `${tx} CallExpression[callee.object.name='Promise'][callee.property.name=/^(all|allSettled|any|race)$/]`,
         message:
-          'Promise.all inside scope.transaction(): a transaction has one connection, so parallel repository calls gain nothing; on SQL Server a write queued behind a call that ended the transaction is committed outside it. Await the calls one by one.',
+          'Promise.all inside scope.transaction(): a transaction has one connection, so parallel repository calls gain nothing; with MikroORM on SQL Server a write queued behind a call that ended the transaction is committed outside it. Await the calls one by one.',
       },
     ],
   },

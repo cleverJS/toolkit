@@ -1,4 +1,4 @@
-import { Connection } from 'tedious'
+import { Connection, Request } from 'tedious'
 
 export function openTediousConnection(): Promise<Connection> {
   const connection = new Connection({
@@ -13,5 +13,14 @@ export function openTediousConnection(): Promise<Connection> {
   })
   return new Promise((resolve, reject) => {
     connection.connect((error) => (error ? reject(error) : resolve(connection)))
+  })
+}
+
+export function firstColumnOf(connection: Connection, sql: string): Promise<unknown[]> {
+  const values: unknown[] = []
+  return new Promise((resolve, reject) => {
+    const request = new Request(sql, (error) => (error ? reject(error) : resolve(values)))
+    request.on('row', (row: { value: unknown }[]) => values.push(row[0].value))
+    connection.execSqlBatch(request)
   })
 }
