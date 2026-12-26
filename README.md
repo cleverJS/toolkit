@@ -103,6 +103,7 @@ src/
 │   │   ├── FieldMapper.ts
 │   │   ├── MikroIdentityMapper.ts
 │   │   └── MikroFieldMapper.ts
+│   ├── stream/                 # Reader behind stream() and scope.stream()
 │   └── bulk-insert/                # Bulk insert strategies
 │       ├── IBulkInsertStrategy.ts          # KnexRepository side
 │       ├── resolveBulkInsertStrategy.ts
@@ -147,8 +148,8 @@ interface IRepository<DomainEntity, PrimaryKey extends keyof DomainEntity = neve
   delete(condition: Condition): Promise<number>
   deleteById(id: TPrimaryKeyPayload): Promise<number>
   insertMany(items: Omit<DomainEntity, PrimaryKey>[]): Promise<...>
-  bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number>
-  stream<R>(payload: IFindAllWithSelect): PassThrough & AsyncIterable<R>
+  bulkInsert(stream: Readable & AsyncIterable<DomainEntity>): Promise<number>
+  stream<R>(payload: IFindAllWithSelect, options?: { idleMs?: number }): Readable & AsyncIterable<R>
 }
 ```
 
@@ -479,7 +480,7 @@ await scope.transaction(async () => { /* ... */ }, { isolationLevel: 'serializab
 
 #### What `scope.transaction()` guarantees: rollback-only
 
-A transaction becomes **rollback-only** when a repository call inside it fails with a database error, or when [`scope.lock()`](#take-a-named-lock-scopelock) fails ([which errors](#which-errors-make-a-transaction-rollback-only)): from then on it cannot commit, only roll back. Each `scope.transaction()` call, nested ones included, is its own transaction for this purpose; a repository call affects the innermost one it runs in. This holds for `MikroConnectionScope` with `MikroRepository` and for `KnexConnectionScope` with `KnexRepository`, for every `IRepository` method, `stream()` and `bulkInsert()` included.
+A transaction becomes **rollback-only** when a repository call inside it fails with a database error, or when [`scope.lock()`](#take-a-named-lock-scopelock) or [`scope.stream()`](#stream-the-rows-of-a-complex-read) fails ([which errors](#which-errors-make-a-transaction-rollback-only)): from then on it cannot commit, only roll back. Each `scope.transaction()` call, nested ones included, is its own transaction for this purpose; a repository call affects the innermost one it runs in. This holds for `MikroConnectionScope` with `MikroRepository` and for `KnexConnectionScope` with `KnexRepository`, for every `IRepository` method, `stream()` and `bulkInsert()` included.
 
 - **The callback throws.** The transaction rolls back, and `scope.transaction()` rethrows that error unchanged.
 - **A repository call fails with a database error.** Its error reaches the caller unchanged, and the innermost transaction becomes rollback-only.
@@ -504,10 +505,10 @@ try {
 
 - `MikroRepository`, every method except `stream()` and `bulkInsert()`: a MikroORM `DriverException`, the class MikroORM gives every database error.
 - `KnexRepository`, every method except `stream()` and `bulkInsert()`: any error of a query the repository sent, including knex's own errors raised before the query is sent (for example `Undefined binding(s)`).
-- `stream()`, both repositories: any error of its query while the rows are read. Not an error of the mapper that turns rows into domain objects.
+- `stream()` of both repositories, and `scope.stream()`: any error of the query. Not an error of the mapper that turns rows into domain objects.
 - `bulkInsert()`, both repositories: any error once the rows are being sent. That includes an error of the input stream after its first row, an error of a hook or the mapper on a later row, and an error of the strategy itself. An error before anything is sent does not count: the input stream failing on its first row, or a hook or mapper error on the first row.
 - `scope.lock()`: any error, the refusal of the lock and wrong arguments included.
-- Not the errors of repository methods that send nothing, such as `Entity to update not found` from `updateOne()`. So "update, else insert" keeps working inside a transaction.
+- Not the errors with which a repository method reports what it found, such as `Entity to update not found` from `updateOne()`: the database reported no error. So "update, else insert" keeps working inside a transaction.
 - Not mapper and hook errors outside `bulkInsert()`, and not an error your own code throws and catches inside the callback.
 
 The `cause` of a `TransactionRolledBackError` is the error object the failed call threw. With MikroORM it is a `DriverException` for most methods. For `stream()` and `bulkInsert()`, on both engines, and for every Knex method, it is the raw driver error, or the error of the input stream or the bulk-insert strategy. For `scope.lock()` it is a `LockNotGrantedError` when the lock was refused, and the raw driver error when the database failed for another reason. When SQL Server returns several errors for one statement, the `cause` is the first of them.
@@ -536,11 +537,13 @@ If the nested callback catches a database error itself and returns, the nested `
 
 - **Raw queries.** A query sent through `scope.getConnection()` (the transaction's `EntityManager` or `Knex`), `em.execute()`, `em.getKysely()` or a repository's protected `getKysely()` does not make the transaction rollback-only, and it is sent even when the transaction already is. For that code, let the error propagate or rethrow it.
 - **Methods a service adds in a subclass** of `MikroRepository` or `KnexRepository`. Queries such a method sends itself are raw queries. Calls it makes to the inherited repository methods are covered.
-- **A transaction the toolkit did not open**: a custom `IConnectionScope` that runs its own transaction (with `em.transactional()`, `em.begin()` or `knex.transaction()`) instead of calling `MikroConnectionScope` or `KnexConnectionScope`, or `orm.em.transactional()` called directly around `MikroRepository` calls. The repository calls run in such a transaction, `bulkInsert()` included, but the repository finds no transaction of the toolkit there. So nothing becomes rollback-only, an abandoned `stream()` is not read to the end, and there is no SQL Server check after a failed nested transaction. With MikroORM, the calls still get one fork each, but lazy loading on what a call returned does not work after such a transaction ends. `knex.transaction()` called directly is different: knex does not pass a transaction through the async context, so `KnexConnectionScope` returns the base `knex` and every `KnexRepository` call runs outside that transaction, as in 3.x. A scope that passes its transactions to `MikroConnectionScope.transaction()`, and whose `getConnection()` returns that scope's connection while inside one, gets everything this section describes.
+- **A transaction the toolkit did not open**: a custom `IConnectionScope` that runs its own transaction (with `em.transactional()`, `em.begin()` or `knex.transaction()`) instead of calling `MikroConnectionScope` or `KnexConnectionScope`, or `orm.em.transactional()` called directly around `MikroRepository` calls. The repository calls run in such a transaction, `bulkInsert()` included, but the repository finds no transaction of the toolkit there. So nothing becomes rollback-only, an open `stream()` does not end with the transaction, and there is no SQL Server check after a failed nested transaction. With MikroORM, the calls still get one fork each, but lazy loading on what a call returned does not work after such a transaction ends. `knex.transaction()` called directly is different: knex does not pass a transaction through the async context, so `KnexConnectionScope` returns the base `knex` and every `KnexRepository` call runs outside that transaction, as in 3.x. A scope that passes its transactions to `MikroConnectionScope.transaction()`, and whose `getConnection()` returns that scope's connection while inside one, gets everything this section describes.
 
 #### Rules for code inside a transaction
 
 **Let a database error propagate, or rethrow it.** A caught error does not let the transaction commit; it ends in `TransactionRolledBackError`. To go on after an error, [nest the step](#survive-an-error-nest-the-step-in-its-own-scopetransaction). The ESLint rule in [Migrating from 3.x to 4.0](#find-the-patterns-with-eslint) finds `try/catch` and `.catch()` in transaction callbacks.
+
+**Do not call `commit()` or `rollback()` yourself** on what `scope.getConnection()` returns. The scope ends its transactions. To commit, let the callback return. To roll back, throw an error from it.
 
 **Do not run repository calls or `scope.lock()` in parallel inside a transaction** (`Promise.all`, `Promise.allSettled`, `Promise.any`, `Promise.race` and the like). A transaction has one connection, so the calls gain nothing. With MikroORM on SQL Server they are also unsafe. When one call fails with an error that ends the transaction (1205, 245, 3998), a write queued behind it is committed outside the transaction, and the caller still gets an error: the database error, or `TransactionRolledBackError` when the code caught it. It is the same as in 3.1.1, and 4.x does not prevent it. `KnexConnectionScope` prevents it since 4.1, see [Knex on SQL Server](#knex-on-sql-server-calls-that-still-run-when-a-transaction-ends).
 
@@ -555,21 +558,88 @@ await scope.transaction(async () => {
 })
 ```
 
-**Do not call other methods of a transaction while one of its `stream()`s is being read.** A stream holds the transaction's connection until its rows are read. A call made meanwhile waits for the connection, so on large results it hangs; a short result does not.
-
-- A stream the code stops reading early (for example with `break` in `for await`, or `destroy()`) is read to the end by the toolkit, with the rows discarded, before the next call of that transaction and before the commit. An early stop therefore costs reading the whole result: 50 000 rows took 120–146 ms on PostgreSQL and 28–49 ms on SQL Server in the toolkit's measurements. An error of the query in rows nobody read makes the transaction rollback-only.
-- A stream that was opened and never read is read to the end only at the commit. A call made while it is open waits for it, and hangs on large results.
-- A consumer that still reads a stream after the callback returned gets an error.
-- Outside a transaction, a stream stopped early is closed at once. A stream that is never read and never destroyed can keep its connection. With Knex on SQL Server, the rows left in a stopped stream are still received and thrown away before the connection is free, because knex 3.3.0 does not cancel the request. So limit a large query with a `condition` or a `paginator` instead of stopping it early. Before 4.1, the next query of that knex hung after such a stop.
+**While a stream of a transaction is open, do nothing else in that transaction.** Read the stream to its end, for example into a file, or stop it. Until then every other call of the same transaction is refused at once with the code `ERR_STREAM_OPEN` (since 4.1). This holds for `repository.stream()` and for [`scope.stream()`](#stream-the-rows-of-a-complex-read):
 
 ```typescript
 await scope.transaction(async () => {
-  for await (const order of orderRepo.stream({ condition, sort: { id: 'asc' } })) {
-    if (isTheOne(order)) break // the toolkit reads the remaining rows before the next call
-  }
-  await orderRepo.updateById(id, { status: 'picked' })
+  const total = await orderRepo.count(condition) // before the stream
+  const orders = orderRepo.stream({ condition, sort: { id: 'asc' } })
+  await pipeline(orders, toCsv(total), createWriteStream(path)) // no other call here
+  await reportRepo.insert(report) // after the stream
 })
 ```
+
+- **Every kind of call is refused:** repository methods, `bulkInsert()` (also when it is given that very stream), `scope.lock()`, a second stream and a nested `scope.transaction()`. A stream of the outer transaction is refused too while a nested one is open.
+- **A stream is open from the call that makes it**, also when nobody has read it yet, or when it turns out to be empty. The first call after its end, `break` or `destroy()` works again.
+- **To stop early, stop the stream of the toolkit itself.** After `break` on something built on it, such as `pipeline(rows, transform, callback)` or `rows.map()`, Node.js ends the stream behind it a moment later, so the next call can still be refused. Call `rows.destroy()` first.
+- **A refused call sends nothing, and the transaction can go on.** One case is different: a call that was already running when the stream was asked for, for example a large `insertMany()` that you did not await. When it has already written something and its next statement is refused, the transaction rolls back.
+- **To change something for each row,** read the rows into an array first, or by [parts](#read-a-very-large-result) when there are many. Often one `UPDATE … FROM` or `INSERT … SELECT` does it without any stream.
+- **Raw queries are refused only with Knex on SQL Server.** Look at `error.code` there, because knex puts the SQL text before the message. Elsewhere the toolkit does not see a raw query, or a nested transaction that you open with knex or MikroORM itself. It runs between the rows. If it fails on PostgreSQL, the whole transaction is lost, also when you catch the error.
+- **A stream that is stopped early ends its query**, with `break`, `destroy()` or an error of the reader. The next call and the commit wait only for that. The one exception is `knex.raw()` on SQL Server: it may write, so it is read to its end, unless the callback throws. An error in rows that were already read ahead still makes the transaction rollback-only.
+- **A stream ends with the callback.** A consumer that still reads it afterwards gets an error. A `scope.stream()` that was not awaited gets an error too, and the transaction rolls back.
+
+On other databases than PostgreSQL and SQL Server, `repository.stream()` still uses the stream of the library. Other calls are refused there too, but an early stop in a transaction reads the other rows.
+
+#### Read and write at the same time: choose the connection yourself
+
+A transaction has one connection, and it does one thing at a time. While a stream reads on it, nothing can be written there. While `bulkInsert()` of a `KnexRepository` loads rows on it, nothing can be read there. The load holds the connection until its last row (`COPY` on PostgreSQL, `BulkLoad` on SQL Server).
+
+So with Knex, every other call of the transaction is refused with the code `ERR_BULK_INSERT_OPEN` while a `bulkInsert()` runs, from its call until it has ended (since 4.1). This includes everything its source asks for, also before the first row. Without the error, the insert would wait for a row and the row for the connection, for ever and with all locks held. An error at the first run is easier to find than a service that hangs. This is the usual way to meet it:
+
+```typescript
+// Wrong: the source asks the same transaction for each row, and the insert is waiting for that row
+async function* prices() {
+  for await (const row of fileRows) {
+    const country = await countryRepo.findById(row.countryId)
+    yield { ...row, currency: country.currency }
+  }
+}
+await scope.transaction(() => priceRepo.bulkInsert(Readable.from(prices())))
+```
+
+With `MikroRepository` this code works, because its inserts in a transaction go in batches and leave the connection free between them. It is still one query for each row, so it is slow.
+
+**Make the source inside the call of `bulkInsert()`, and let it ask the database for nothing.** The toolkit cannot refuse everything: a raw query through `scope.getConnection()`, a transform that was already reading before the call, or a source that belongs to an outer or a nested transaction can still make the insert and its source wait for each other. That ends with the limit below.
+
+**When the source gives no row for 5 minutes, the insert fails** with the code `ERR_STREAM_IDLE`, and a transaction rolls back. The wait for the first row counts too. Time in which the database is slow does not. Set another limit with `KnexRepository.bulkInsert(rows, { idleMs })`, for example when the source waits for a slow service. Outside a transaction, a strategy that inserts in batches (`FallbackBulkInsertStrategy`) keeps the batches it has already sent.
+
+A `stream()` of the toolkit used as the source has its own limit, for the time in which nobody takes a row. When the insert itself has to wait longer than that, for example for a lock, the stream ends it with `ERR_STREAM_IDLE`. Raise `idleMs` on the stream then.
+
+**A small lookup: read it before the insert.**
+
+```typescript
+await scope.transaction(async () => {
+  const currencies = new Map((await countryRepo.findAll()).map(({ id, currency }) => [id, currency]))
+  async function* prices() {
+    for await (const row of fileRows) yield { ...row, currency: currencies.get(row.countryId) }
+  }
+  await priceRepo.bulkInsert(Readable.from(prices()))
+})
+```
+
+**Many rows: open the stream before the transaction.** Then it reads on a connection of its own, and the transaction writes on another:
+
+```typescript
+import { pipeline, Transform } from 'node:stream'
+
+const rows = await scope.stream(query) // the first connection
+try {
+  await scope.transaction(async () => { // the second connection
+    await headerRepo.insert(header)
+    const toNote = new Transform({ objectMode: true, transform: (row, _encoding, done) => done(null, { text: row.name }) })
+    await noteRepo.bulkInsert(pipeline(rows, toNote, () => undefined))
+  })
+} finally {
+  rows.destroy() // when the transaction failed before the insert, the stream gives its connection back at once
+}
+```
+
+- **The stream does not see what the transaction has written**, because nothing of it is committed yet. Stream only rows that the transaction does not change. On SQL Server, reading rows that it has changed can also wait for its locks, and the transaction waits for the stream.
+- **It takes two connections of the pool.** With a pool of one, or when all connections are taken, the stream fails with `ERR_STREAM_IDLE` after its idle limit, and the transaction rolls back. The same holds for `bulkInsert(repository.stream())` outside a transaction, but there the batches that were already sent stay saved.
+
+**Everything is in the database already: use one statement,** `INSERT … SELECT` or `UPDATE … FROM`. The rows then never travel to Node.js.
+
+**The toolkit does not take a second connection by itself.** It knows when the connection is busy, but a query on another connection would quietly return data without the changes of the transaction. It could wait for a lock that this very transaction holds, and no database can detect that. And under load, transactions that each need a second connection can use up the pool and wait for each other. So the code has to say it.
 
 #### Knex on SQL Server: calls that still run when a transaction ends
 
@@ -577,7 +647,7 @@ Await every call you make in a transaction. This section says what happens to th
 
 Since 4.1 `KnexConnectionScope` sends the calls of a transaction only on the connection of that transaction, one after another, raw queries through `scope.getConnection()` included. Only `bulkInsert()` does not wait its turn: it fails when another call runs. Knex itself keeps one waiting list for all SQL Server connections of the process ([knex issue 6589](https://github.com/knex/knex/issues/6589)). Before 4.1, a call that waited there could run on another connection, and its row stayed after the transaction had rolled back.
 
-- **The callback returns.** The scope waits for the statements that already run or wait, and commits them. If one of a repository fails, the transaction rolls back. The scope does not wait for the rest of a call that sends several statements, such as `updateOne()`, `updateById()` or a large `insertMany()`. That rest is refused with `This transaction has ended, so this call was not sent`, and the transaction can commit without it. A raw knex stream that is still open is cancelled. With XACT_ABORT ON, cancelling ends the transaction, so the commit then fails.
+- **The callback returns.** The scope waits for the statements that already run or wait, and commits them. If one of a repository fails, the transaction rolls back. The scope does not wait for the rest of a call that sends several statements. That rest is refused with `This transaction has ended, so this call was not sent`. After such an `updateOne()` or `updateById()` the transaction rolls back, but it can commit without some or all rows of a large `insertMany()`. A raw knex stream that is still open is cancelled. With XACT_ABORT ON, cancelling ends the transaction, so the commit then fails.
 - **The callback throws.** The running call is cancelled, and the waiting ones are not sent. Their promises reject. When nobody handles such a rejection, Node.js ends the process by default.
 - **A nested transaction fails.** A call of the outer transaction that runs at that moment is cancelled too. An outer call that has already finished while the nested transaction was open is rolled back with it, although it reported success. So do not run outer calls in parallel with a nested transaction.
 - **The connection is closed, or SQL Server has ended the transaction.** A later call is not sent, and the transaction rolls back. The call rejects with a text that ends in `so this call was not sent`, or, after a failed repository call, with [`TransactionRolledBackError`](#what-scopetransaction-guarantees-rollback-only).
@@ -750,7 +820,7 @@ const reader = new OrderTotalsReader(scope, conditionRegistry)
 - **`EntityManager` comes from the driver package.** The one from `@mikro-orm/core` has no typed `getKysely()`. `MikroConnectionScope` is typed with the core one, so it needs one cast, where the scope is created.
 - **The user's filter stays a `Condition`.** Register `KyselyConditionAdapter` in the registry. The columns of the filter are the columns of the subquery, here `name` and `total`.
 - **The class is not a repository**, so it offers no `insert` or `delete` by accident.
-- **An error of such a query does not make the transaction rollback-only** (see [What rollback-only does not cover](#what-rollback-only-does-not-cover)). Inside a transaction, do not catch it.
+- **An error of such a query does not make the transaction rollback-only** (see [What rollback-only does not cover](#what-rollback-only-does-not-cover)). Inside a transaction, do not catch it. An error of [`scope.stream()`](#stream-the-rows-of-a-complex-read) does.
 
 With `KnexConnectionScope`, `scope.getConnection()` is the `Knex` instance or the open transaction. Build the query on it and use `AdapterType.KNEX` for the filter.
 
@@ -773,13 +843,68 @@ public async findPage(condition: Condition, paginator: Paginator) {
 - **Sort by something unique**, or add the key as the last sort column. Rows with equal sort values have no fixed order, so a row can appear on two pages or on none.
 - **Run the two queries one after another**, as here, when the method can be called inside a transaction. Outside one, `Promise.all` is fine.
 
+#### Stream the rows of a complex read
+
+`scope.stream(query)` gives the rows of one query one by one, so a large result never sits in memory as a whole. Both scopes have it since 4.1, on PostgreSQL and SQL Server. `MikroConnectionScope` takes a Kysely select or a raw `` sql`…` `` query, `KnexConnectionScope` a Knex select or `knex.raw()`. Do not run or await the query yourself.
+
+**One query needs no transaction**, for example the export of a list. The service returns the stream, and the controller knows nothing of the database:
+
+```typescript
+// in the reader; add `& Pick<MikroConnectionScope, 'stream'>` to the type of its scope and to the cast that creates the scope
+public export(condition: Condition) {
+  return this.scope.stream(this.filtered(condition).selectAll().orderBy('name'))
+}
+
+// in the controller (NestJS), with pipeline and Transform from 'stream'
+const rows = await reader.export(condition)
+const toCsv = new Transform({ writableObjectMode: true, transform: (row, _encoding, done) => done(null, `${row.name};${row.total}\n`) })
+return new StreamableFile(pipeline(rows, toCsv, () => undefined))
+```
+
+- **The call resolves when the first row is there**, or when the result is empty. An error of the query before that rejects the call, so it can still become an HTTP 400 or 503. An error after that destroys the stream, and the client gets a broken answer, not one that looks whole.
+- **Do not use `StreamableFile` with NestJS 11 on Express.** There a stream that fails midway gives an answer that looks whole, and a client that leaves does not stop the stream. Take the response with `@Res()` and write `pipeline(rows, toCsv, response, () => undefined)`. NestJS on Fastify, 11 and 12, does both right.
+- **The stream holds one connection of the pool** until it ends, fails or is stopped. The connection then goes back by itself. Many slow clients at once can take the whole pool, so limit the size of an export or the number of exports at a time.
+- **When nobody takes a row for 5 minutes, the stream fails** with the code `ERR_STREAM_IDLE` and gives the connection back. Set another limit with `scope.stream(query, { idleMs })`.
+- **Read it with `for await` or `pipeline()`.** With `.pipe()` or a bare `on('data')`, your code does not learn that the stream failed.
+
+**A report whose parts must agree**, for example a total and the rows it counts, needs a transaction. Collect the report in a file, and send the file after the transaction:
+
+```typescript
+await scope.transaction(
+  async () => {
+    const total = await orderRepo.count(condition)
+    const rows = await scope.stream(query)
+    await pipeline(rows, toCsv(total), createWriteStream(path)) // pipeline from 'stream/promises'
+  },
+  { isolationLevel: 'repeatable read' }
+)
+return createReadStream(path)
+```
+
+- **Ask for everything else before the stream or after it.** While it is open, the transaction [refuses every other call](#rules-for-code-inside-a-transaction).
+- **Do not send the HTTP answer inside the transaction.** The client's download speed would decide how long the transaction stays open. The stream ends with the callback, so it cannot be returned from it either.
+- **Remove the file afterwards**, also when something fails. A small report can be collected in memory instead.
+- **On SQL Server, use `serializable`.** `repeatable read` is no snapshot there. Writers wait until the report is written.
+
+What to know about the query:
+
+- **It must be one select, and it must not write.** With `knex.raw()` on SQL Server, a query that writes is cancelled when its stream is stopped outside a transaction. Its changes are then undone, and no error says so. On PostgreSQL, the rows of a second statement in a raw query can be lost without an error.
+- **MikroORM on SQL Server reads through a server cursor**, and that refuses a second statement, `for json`, `for xml`, `select … into` and `declare`, and more than 2,094 parameters. A result column named `ROWSTAT` is lost without an error.
+- **Result plugins of Kysely are not applied** when they were added to the query itself, with `.withPlugin()` or `em.getKysely({ columnNamingStrategy })`. The rows have the names and values of the database.
+- **`.timeout()` and `.options()` of a Knex query are ignored.** The time until the first row counts against the request timeout of the driver.
+- **One query shows one moment on PostgreSQL.** On SQL Server it does so with Knex and READ_COMMITTED_SNAPSHOT ON, or in a `serializable` transaction. Otherwise a stream can show changes made after it began.
+- **Knex on SQL Server with READ_COMMITTED_SNAPSHOT OFF:** while the reader rests, SQL Server keeps some rows locked, and a writer of these rows waits. Turn the setting on, choose a shorter `idleMs`, or write the rows to a file first when the client is slow.
+- **On PostgreSQL, the session is `idle in transaction` between two reads.** If the server sets `idle_in_transaction_session_timeout`, it can end a slow stream.
+
+`repository.stream(payload, { idleMs })` reads in the same way. It returns the stream at once, so every error of the query comes while you read.
+
 #### Read a very large result
 
 A stream keeps its connection until the last row is taken, and after a break it starts again from the first row. For a short read that is right. For a long one, choose by what you need:
 
 | Use | When |
 |---|---|
-| `stream()` | reading and writing the rows takes up to about a minute |
+| `repository.stream()` or `scope.stream()` | reading and writing the rows takes up to about a minute |
 | Parts by the last key | it takes longer, it must go on after a restart, or a client asks for part after part over HTTP |
 | A copy of the result: a file, or a table of its own | all rows must show one moment, or a slow client downloads everything |
 
@@ -861,7 +986,7 @@ await scope.transaction(async () => {
 
 An error of `bulkInsert()` after its rows started to be sent (the input stream failing after its first row, a hook or mapper error on a later row, a strategy error) makes the transaction rollback-only: if the code catches it, the transaction ends in `TransactionRolledBackError`, and none of its rows are committed. An error before anything is sent (the input stream failing on its first row, a hook or mapper error on the first row) does not: if the code catches that one, the header above is committed without rows. Let `bulkInsert()` errors leave the callback when the header must not be saved alone. See [Which errors make a transaction rollback-only](#which-errors-make-a-transaction-rollback-only).
 
-> **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — they would interleave on one connection and corrupt the wire protocol. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
+> **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — it then fails, or waits. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
 >
 > **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy marks the (possibly wire-desynced) tedious connection as broken and closes it, so the pool replaces it and the next call works. Knex logs one warning about it: `Connection Error: closed after a failed bulk insert`. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback. Everywhere, also in the MikroORM strategy, `bulkInsert()` rejects only when the server has ended the load, because a rollback sent earlier is refused. If the server does not answer for 15 seconds (or for the strategy's `timeout`, when that is longer), the strategy closes the connection. `scope.transaction()` still rejects with the error of your callback. When the driver refuses a value, the error says why: `Column "price": Invalid number.` It leaves the value out, because errors end up in logs. SQL Server's own errors reach you unchanged, and the one for a duplicate key (2601, 2627) shows the key. A text that is too long is the server's error 4815, which gives the position of the column; its `number` is on the error's `cause`. Before 4.1, a load that failed on its input stream, a hook or the mapper left the transaction open with its locks, and the next call could run inside it.
 >
@@ -959,7 +1084,7 @@ A database limits the parameters of one statement: 65,535 on PostgreSQL, and abo
 - **The batched strategies** lower the batch to this limit, also when you pass your own `batchSize`. Outside a transaction, the batches sent before a failed one stay saved. Call `bulkInsert()` inside `scope.transaction()` to save all rows or none.
 - **`KnexRepository.insertMany()` on SQL Server** splits a larger insert into several statements in one transaction, so either all rows are saved or none. On other databases `insertMany()` sends one statement, and the database rejects it above its limit.
 - **A SQL Server table with a trigger** does not let a repository read the saved rows back in the same statement and fails with error `334`, with any number of rows. With an insert trigger, `insert()` and `insertMany()` fail. With an update trigger, `KnexRepository.updateOne()` and `updateById()` fail, while `update()` works. For `MikroRepository`, set `hasTriggers: true` on the entity, and inserts work.
-- **A long `$in` list is not split.** On SQL Server, a query of `KnexRepository`, or `MikroRepository.stream()`, fails above about 2,098 values.
+- **A long `$in` list is not split.** On SQL Server, a query of `KnexRepository` fails above about 2,098 values, and `MikroRepository.stream()` above 2,094.
 
 ### Listing with Pagination
 
@@ -1076,11 +1201,12 @@ await pipeline(output, response)   // closes `output` when the client leaves
 
 Waiting by hand, with `once('drain', …)` or `await once(stream, 'drain')`, never ends when the stream is closed during the wait: `drain` does not come any more.
 
-- **Join the stream to its consumer with `pipeline()`, not with `.pipe()`.** `.pipe()` does not close your stream when the consumer leaves or fails, so `writeRow()` waits for ever.
+- **When the stream takes no row for 5 minutes, the call rejects** with the code `ERR_STREAM_IDLE`. Set another limit with `writeRow(stream, row, { idleMs })`. The limit counts the wait of one call.
+- **Join the stream to its consumer with `pipeline()`, not with `.pipe()`.** `.pipe()` does not close your stream when the consumer leaves or fails, so `writeRow()` notices it only after the idle limit.
 - **Use `pipeline(rows, stream)` alone when you only move rows** from an iterable or a stream into another stream. It waits, stops and closes the source by itself. `writeRow()` is for code that writes row by row inside its own logic.
 - **It rejects with the error of the stream.** If the stream has none, the error has the `code` that Node.js uses: `ERR_STREAM_PREMATURE_CLOSE` when the stream was closed, `ERR_STREAM_WRITE_AFTER_END` when it was ended.
 - **It does not end or destroy the stream,** and the stream still needs an `error` listener: a write can fail after its call has resolved. `pipeline()` on the reading side is such a listener.
-- **It cannot notice every end.** A stream made with `emitClose: false` that is destroyed without an error during the wait sends no event, and an HTTP/2 response of Node's compatibility API does not show that the client left between two rows. In both cases the call waits for ever.
+- **It cannot notice every end at once.** A stream made with `emitClose: false` that is destroyed without an error during the wait sends no event, and an HTTP/2 response of Node's compatibility API does not show that the client left between two rows. In both cases the call ends with the idle limit.
 
 **`peekAndReplayStream(stream)`** reads the first item and gives back a stream with all items, the first one included. It is also exported from `@cleverjs/toolkit`.
 
@@ -1123,6 +1249,20 @@ This is a contract, not a convention: `pnpm check:peers` loads every built entry
 
 **ES modules.** The package is CommonJS, and since 4.1 named imports from an ES module work in every entry: `import { Paginator } from '@cleverjs/toolkit'`. Before 4.1 they passed `tsc` and failed when the service started. `import` and `require` load the same copy, which transactions depend on. `pnpm check:esm` checks this on the built package and runs in CI after the build. `@cleverjs/condition-builder` 2.0.0 still has the old problem: from an ES module write `import conditionBuilder from '@cleverjs/condition-builder'` and take the names from it.
 
+## Upgrading from 4.0 to 4.1
+
+4.1 adds functions and repairs defects. These changes can be noticed in a service:
+
+- **`stream()` is typed `Readable`, not `PassThrough`.** It has no writable side. A variable that you declared as `PassThrough` for its result needs the type `Readable`. `bulkInsert()` now takes any `Readable`.
+- **A `stream()` fails with `ERR_STREAM_IDLE` when nobody takes a row for 5 minutes.** Before, it could wait for ever and hold a connection. A loop that works longer than that on one row fails now too. Set another limit with `repository.stream(payload, { idleMs })`.
+- **A `stream()` that is stopped early inside a transaction ends its query.** Before, the toolkit read the other rows and threw them away, so an error in one of them made the transaction rollback-only. Now such an error counts only when the database has already reported it. That can happen for rows the toolkit read ahead, and always for `knex.raw()` on SQL Server.
+- **Another call of the transaction while its stream is open is refused** with the code `ERR_STREAM_OPEN`, a nested `scope.transaction()` and `bulkInsert(repository.stream())` included. The README of 4.0 forbade such calls, but they worked with short results, and with Knex on SQL Server with any size. With large results they hung. Look for repository calls inside a `for await` over a `stream()`, and read the rows into an array first.
+- **Knex: another call of the transaction while its `bulkInsert()` runs is refused** with the code `ERR_BULK_INSERT_OPEN`. A call made by the source of the insert waited for ever before. A parallel one, such as `Promise.all([repo.bulkInsert(rows), other.insert(row)])`, worked on PostgreSQL, and on SQL Server only for the first insert of a repository. Await them one after another. The same goes for two parallel `bulkInsert()`, and for a bulk insert strategy of your own that calls a repository of the same transaction. See [Read and write at the same time](#read-and-write-at-the-same-time-choose-the-connection-yourself).
+- **Knex: a `bulkInsert()` fails with `ERR_STREAM_IDLE` when its source gives no row for 5 minutes**, the first row included. This can hit `bulkInsert(repository.stream(payload))` with a query that takes longer than that. Raise the limit with `bulkInsert(rows, { idleMs })`.
+- **Knex on PostgreSQL: a `bulkInsert()` that was not awaited** no longer leaves its rows in the table when the transaction rolls back at that moment.
+- **Knex on SQL Server: an `updateOne()` or `updateById()` that was not awaited**, and whose second statement comes after the callback has returned, now rolls the transaction back. Before, the transaction could commit without the update. On PostgreSQL and with MikroORM it still can, so await every call.
+- **`MikroRepository.stream()` on SQL Server** is slower: 200,000 rows took 0.5 s instead of 0.2 s in our measurement, and it can show changes made after it began. In return, a lost connection no longer hangs it or ends the process. It needs a `tedious` newer than 20.0.0, which [`@mikro-orm/mssql` 7.2.13 or later](#raise-mikroorm-and-its-driver-package-to-7213-or-later) brings. On PostgreSQL, `stream()` became three to four times faster.
+
 ## Migrating from 3.x to 4.0
 
 4.0 changes two things:
@@ -1139,7 +1279,7 @@ The `@mikro-orm/core` peer range is now `^7.2.13` (it was `^7.0.0`). MikroORM 7.
 - On SQL Server, it releases the pooled connection when SQL Server ended a transaction. On 7.2.3, each such transaction leaked one connection from the pool.
 - On PostgreSQL, it reports `AbortedTransactionError` instead of success for a transaction that committed nothing.
 
-Raise every `@mikro-orm/*` package of the service together, to the same version: `@mikro-orm/core` and the driver package (`@mikro-orm/postgresql` or `@mikro-orm/mssql`), plus `@mikro-orm/decorators` or `@mikro-orm/migrations` if the service uses them. The kysely fix comes with the driver package: it installs `@mikro-orm/sql`, which pins its kysely version. Raising only `@mikro-orm/core` clears the peer warning but keeps the old kysely. `pnpm why kysely` must show 0.29.9 or later under `@mikro-orm/sql`.
+Raise every `@mikro-orm/*` package of the service together, to the same version: `@mikro-orm/core` and the driver package (`@mikro-orm/postgresql` or `@mikro-orm/mssql`), plus `@mikro-orm/decorators` or `@mikro-orm/migrations` if the service uses them. The kysely fix comes with the driver package: it installs `@mikro-orm/sql`, which pins its kysely version. Raising only `@mikro-orm/core` clears the peer warning but keeps the old kysely. On SQL Server it also keeps `tedious` 20.0.0, and with toolkit 4.1 the first `stream()` then ends the process. Do not force an older `tedious` with an override either. `pnpm why kysely` must show 0.29.9 or later under `@mikro-orm/sql`.
 
 ### What to check in a service
 
@@ -1154,7 +1294,7 @@ Raise every `@mikro-orm/*` package of the service together, to the same version:
 9. **A mapper that reads fields of a related entity in `toEntity`** (MikroORM). It receives the call's reference with only the key, and the other fields are `undefined`. Compute derived values in the service before the write, or in the `beforeInsert` hook.
 10. **A domain class with `#private` fields used as write data with a relation value** (MikroORM). Such a write fails with `TypeError` (`Cannot read private member ...`), also when the relation value is `ref(WriterEntity, 1)`. Use TypeScript `private` fields, or pass a plain object, for write data that carries a relation value.
 11. **Subscribers** (MikroORM). `args.em` is now the call's own fork, not the request's `EntityManager`. Reads through it and rows added in `onFlush` still work.
-12. **A `stream()` inside a transaction that the code stops reading early.** The toolkit now reads it to the end before the next call and the commit, and an error of its query in the unread rows makes the transaction rollback-only. See the stream rule in [Rules for code inside a transaction](#rules-for-code-inside-a-transaction).
+12. **A `stream()` inside a transaction that the code stops reading early.** Since 4.1 its query is ended before the next call and the commit. 4.0 read it to the end instead. See the stream rules in [Rules for code inside a transaction](#rules-for-code-inside-a-transaction).
 13. **A custom `IConnectionScope` with its own `transaction()`.** It gets no rollback-only. With MikroORM it gets one fork per call, but not lazy loading after its transaction ends. Pass its transactions to `MikroConnectionScope.transaction()` or `KnexConnectionScope.transaction()` instead. See [What rollback-only does not cover](#what-rollback-only-does-not-cover).
 14. **Raw queries and methods a subclass of a repository adds.** They are not covered by rollback-only. Follow the rules by hand there.
 15. **Jobs outside a request** (MikroORM). Nothing to change: repository calls on `orm.em` outside `RequestContext` now work.
