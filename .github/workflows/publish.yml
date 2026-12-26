@@ -93,6 +93,8 @@ jobs:
         run: pnpm run check:peers
       - name: Verify named imports from ESM
         run: pnpm run check:esm
+      - name: Verify the types of the streams
+        run: pnpm run check:types
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:

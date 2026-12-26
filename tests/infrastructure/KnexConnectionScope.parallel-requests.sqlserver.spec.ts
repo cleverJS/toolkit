@@ -4,8 +4,8 @@ import { PassThrough, Readable } from 'stream'
 import { Connection } from 'tedious'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { IdentityMapper, LockNotGrantedError } from '../../src'
-import { FallbackBulkInsertStrategy, KnexRepository } from '../../src/knex'
+import { LockNotGrantedError } from '../../src'
+import { FallbackBulkInsertStrategy } from '../../src/knex'
 
 import {
   caught,
@@ -26,7 +26,6 @@ import {
   IKnexItem,
   IKnexLedger,
   itemsThrough,
-  IViewRow,
   openKnexLedger,
   rowsInTransaction,
   seedKnexLedger,
@@ -113,22 +112,14 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whi
     return Promise.all(numberedItems(prefix, count).map((item) => ledger.items.insert(item)))
   }
 
-  async function whileReading(rows: Readable, work: () => Promise<unknown>): Promise<void> {
+  async function whileReading(rows: Readable, work: () => Promise<unknown>, count = MANY_ROWS): Promise<void> {
     await once(rows, 'readable')
     await work()
-    expect(await drain(rows)).toHaveLength(MANY_ROWS)
+    expect(await drain(rows)).toHaveLength(count)
   }
 
   function manyRows(): Readable {
     return connection()(MANY_ROWS_VIEW).select('*').stream()
-  }
-
-  function manyRowsOfRepository(): Readable {
-    return new KnexRepository<IViewRow, IViewRow, 'id'>(ledger.scope, new IdentityMapper<IViewRow>(), {
-      table: MANY_ROWS_VIEW,
-      primary: ['id'],
-      conditionRegistry: ledger.conditionRegistry,
-    }).stream({})
   }
 
   async function whileBulkLoading(count: number, work: () => Promise<unknown>): Promise<void> {
@@ -153,28 +144,27 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whi
     await Promise.all([nested, isOpen.then(() => insertAll('o', 3))])
   }
 
+  async function nestedNextToRunningCall(): Promise<void> {
+    const slow = connection()
+      .raw("waitfor delay '00:00:00.2'; insert into kro_items (code) values ('slow')")
+      .then(() => undefined)
+    await untilRuns(observer, program, 'WAITFOR')
+    await Promise.all([slow, ledger.scope.transaction(() => insertAll('n', 1))])
+  }
+
   const works: [string, number, () => Promise<unknown>][] = [
     ['insert() five times in parallel', 5, () => insertAll('p', 5)],
     ['five raw inserts in parallel', 5, () => Promise.all(numberedItems('p', 5).map(({ code }) => rawInsert(code)))],
     ['a raw insert behind one that fails', 1, () => Promise.all([caught(rawInsert('dup')), rawInsert('behind')])],
     ['a raw insert while a raw stream is read', 1, () => whileReading(manyRows(), () => rawInsert('during'))],
     ['insert() while a raw stream is read', 1, () => whileReading(manyRows(), () => insertAll('during', 1))],
-    ['insert() while a stream() is read', 1, () => whileReading(manyRowsOfRepository(), () => insertAll('during', 1))],
-    ['insert() while bulkInsert() loads rows', 2001, () => whileBulkLoading(2000, () => insertAll('during', 1))],
+    ['a raw insert while bulkInsert() loads rows', 2001, () => whileBulkLoading(2000, () => rawInsert('during'))],
+    ['a nested transaction next to a call that runs already', 2, nestedNextToRunningCall],
     [
-      'insert() after two stream() calls that were open at once',
-      1,
-      async () => {
-        const rows = await Promise.all([drain(ledger.items.stream({})), drain(ledger.items.stream({}))])
-        expect(rows.map(({ length }) => length)).toEqual([1, 1])
-        await insertAll('after', 1)
-      },
-    ],
-    [
-      'bulkInsert() with INSERT statements next to insert()',
+      'bulkInsert() with INSERT statements next to a raw insert',
       51,
       () =>
-        Promise.all([itemsThrough(ledger, new FallbackBulkInsertStrategy(10)).bulkInsert(itemsStream(numberedItems('f', 50))), insertAll('p', 1)]),
+        Promise.all([itemsThrough(ledger, new FallbackBulkInsertStrategy(10)).bulkInsert(itemsStream(numberedItems('f', 50))), rawInsert('during')]),
     ],
     ['insert() in a nested transaction next to insert() in the outer one', 6, nestedNextToOuter],
     [

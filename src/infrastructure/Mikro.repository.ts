@@ -16,7 +16,7 @@ import {
 import type { FindAllOptions } from '@mikro-orm/core/drivers/IDatabaseDriver'
 import type { EntityData } from '@mikro-orm/core/typings'
 import type { Kysely, SelectQueryBuilder } from 'kysely'
-import { PassThrough, pipeline, Transform } from 'stream'
+import { PassThrough, pipeline, Readable, Transform } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
 import { destroyingOnFailure, peekAndReplayStream } from '../utils/helpers/streams'
@@ -28,6 +28,8 @@ import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
 import { MikroTransactionLevel } from './scope/MikroTransactionLevel'
+import { kyselyRows } from './stream/kyselyRows'
+import { IRowStreamOptions, libraryRows } from './stream/RowStream'
 import { IFindAll, IFindAllWithSelect } from './types'
 
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/
@@ -211,7 +213,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return nextEntities as R
   }
 
-  public stream<R>(payload: IFindAllWithSelect): PassThrough & AsyncIterable<R> {
+  public stream<R>(payload: IFindAllWithSelect, options?: IRowStreamOptions): Readable & AsyncIterable<R> {
     const { select = '*', paginator, condition, sort } = payload
 
     if (paginator && !sort) {
@@ -219,7 +221,6 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
 
     const level = MikroTransactionLevel.of(this.em)
-    level?.refuseCallIfFailed()
     const kysely = this.getKysely()
     const table = this.getTable()
     let qb = kysely.selectFrom(table) as SelectQueryBuilder<any, string, any>
@@ -261,25 +262,15 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       qb = applier(qb)
     }
 
-    const passThrough = new PassThrough({ objectMode: true })
-    const transformToDomain = this.#createDomainStreamFromRawData()
-    // pipeline (unlike .pipe) propagates the pump's destroy(err) below to the
-    // destination, so consumers see the failure instead of the process
-    // crashing on an unhandled 'error' event.
-    pipeline(passThrough, transformToDomain, () => {
-      // Errors surface on the destroyed destination stream; nothing to do here.
-    })
-
-    MikroTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain)
-
-    return transformToDomain
+    const rows = kyselyRows(kysely, qb.compile()) ?? libraryRows(() => qb.stream(), kysely.isTransaction)
+    return MikroTransactionLevel.openStream(level, rows, this.#rawRowToDomain(), options)
   }
 
-  public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+  public async bulkInsert(stream: Readable & AsyncIterable<DomainEntity>): Promise<number> {
     return destroyingOnFailure(stream, () => this.#insertRowsOf(stream))
   }
 
-  async #insertRowsOf(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
+  async #insertRowsOf(stream: Readable & AsyncIterable<DomainEntity>): Promise<number> {
     const level = await this.#admitCall()
     let first: DomainEntity
     let replayStream: PassThrough
@@ -307,6 +298,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const objectToDBmapping = this.#buildFieldMapping(sample)
     const entityStream = this.#createEntityStream(replayStream)
 
+    await level?.admitCall()
     const strategy = this.config.bulkInsertStrategy ?? MikroRepository.#defaultBulkInsertStrategy
 
     return MikroRepository.#reportingFailure(
@@ -497,29 +489,20 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return dbToEntityMapping
   }
 
-  #createDomainStreamFromRawData(): Transform {
-    const mapper = this.mapper
+  #rawRowToDomain(): (rawRow: unknown) => DomainEntity {
     const dbToEntityMapping = this.#buildDbToEntityMapping()
 
-    return new Transform({
-      objectMode: true,
-      transform(rawRow: Record<string, unknown>, _encoding, callback) {
-        try {
-          // Convert DB row (snake_case) to entity shape (camelCase)
-          const entityData: Record<string, unknown> = {}
-          for (const [dbField, value] of Object.entries(rawRow)) {
-            const entityField = dbToEntityMapping[dbField] ?? dbField
-            entityData[entityField] = value
-          }
+    return (rawRow) => {
+      // Convert DB row (snake_case) to entity shape (camelCase)
+      const entityData: Record<string, unknown> = {}
+      for (const [dbField, value] of Object.entries(rawRow as Record<string, unknown>)) {
+        const entityField = dbToEntityMapping[dbField] ?? dbField
+        entityData[entityField] = value
+      }
 
-          // Now convert to domain using the mapper
-          const domain = mapper.toDomain(entityData as DBEntity)
-          callback(null, domain)
-        } catch (err) {
-          callback(err as Error)
-        }
-      },
-    })
+      // Now convert to domain using the mapper
+      return this.mapper.toDomain(entityData as DBEntity)
+    }
   }
 
   // Transforms a domain-entity stream into a DB-entity stream (post-mapper +

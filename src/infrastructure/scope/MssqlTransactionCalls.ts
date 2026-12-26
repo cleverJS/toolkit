@@ -4,6 +4,7 @@ import type { Readable } from 'stream'
 import { ABORT_ANSWER_MS, ITediousConnection } from '../bulk-insert/shared/mssqlBulkLoad'
 
 import type { KnexTransactionLevel } from './KnexTransactionLevel'
+import { callAfterEnd, callBesideStream } from './refusals'
 
 const BUSY_CHECK_MS = 5
 
@@ -18,7 +19,16 @@ interface IMssqlTransactionClient {
   _query(connection: unknown, query: unknown): Promise<unknown>
   _stream(connection: unknown, query: unknown, stream: Readable): Promise<unknown>
   acquireConnection(): Promise<IMssqlConnection>
-  transaction(container: (nested: Knex.Transaction) => unknown, ...rest: unknown[]): unknown
+  transaction(container: (nested: Knex.Transaction) => unknown, ...rest: unknown[]): INestedTransaction
+}
+
+interface INestedTransaction {
+  savepoint(connection: unknown): Promise<void>
+}
+
+interface ICallOptions {
+  readonly stream?: Readable
+  readonly isStream?: boolean
 }
 
 interface ICall {
@@ -63,6 +73,30 @@ export class MssqlTransactionCalls {
     return undefined
   }
 
+  public inTurn<T>(level: KnexTransactionLevel, send: () => Promise<T>, { stream, isStream }: ICallOptions = {}): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const call: ICall = {
+        level,
+        stream,
+        send: () => send().then(resolve, reject),
+        refuse: (reason) => {
+          stream?.destroy(reason)
+          reject(reason)
+        },
+      }
+      if (level.hasEnded) {
+        call.refuse(callAfterEnd())
+        return
+      }
+      if (level.isReadingStream && !isStream) {
+        call.refuse(callBesideStream())
+        return
+      }
+      this.#waiting.push(call)
+      void this.#sendWaiting()
+    })
+  }
+
   public async finish(level: KnexTransactionLevel): Promise<void> {
     const isOwn = (call: ICall): boolean => call.level.isWithin(level)
     this.#endStreams(isOwn)
@@ -75,7 +109,7 @@ export class MssqlTransactionCalls {
   }
 
   public async stop(level: KnexTransactionLevel): Promise<void> {
-    if (level.hasOuterEnded) {
+    if (level.hasLeftConnection) {
       return
     }
     const isOwn = (call: ICall): boolean => call.level.isWithin(level)
@@ -106,36 +140,19 @@ export class MssqlTransactionCalls {
     const level = (): KnexTransactionLevel => this.#levels.get(client) as KnexTransactionLevel
 
     client.requestQueue = []
-    client._query = (connection, query) => this.#inTurn(level(), () => sendQuery(connection, query))
-    client._stream = (connection, query, stream) => this.#inTurn(level(), () => sendStream(connection, query, stream), stream)
+    client._query = (connection, query) => this.inTurn(level(), () => sendQuery(connection, query))
+    client._stream = (connection, query, stream) => this.inTurn(level(), () => sendStream(connection, query, stream), { stream })
     client.acquireConnection = () => (level().hasEnded ? Promise.reject(callAfterEnd()) : acquireConnection())
     client.transaction = (container, ...rest) => {
-      const takingOver = (nested: Knex.Transaction): unknown => {
-        this.takeOver(nested, level())
-        return container(nested)
+      const takingOver = (transaction: Knex.Transaction): unknown => {
+        this.takeOver(transaction, level())
+        return container(transaction)
       }
-      return openNested(takingOver, ...rest)
+      const nested = openNested(takingOver, ...rest)
+      const savepoint = nested.savepoint.bind(nested) as INestedTransaction['savepoint']
+      nested.savepoint = (connection) => this.inTurn(level(), () => savepoint(connection))
+      return nested
     }
-  }
-
-  #inTurn(level: KnexTransactionLevel, send: () => Promise<unknown>, stream?: Readable): Promise<unknown> {
-    return new Promise((resolve, reject) => {
-      const call: ICall = {
-        level,
-        stream,
-        send: () => send().then(resolve, reject),
-        refuse: (reason) => {
-          stream?.destroy(reason)
-          reject(reason)
-        },
-      }
-      if (level.hasEnded) {
-        call.refuse(callAfterEnd())
-        return
-      }
-      this.#waiting.push(call)
-      void this.#sendWaiting()
-    })
   }
 
   async #sendWaiting(): Promise<void> {
@@ -187,7 +204,7 @@ export class MssqlTransactionCalls {
 
   async #settled(level: KnexTransactionLevel, isPending: () => boolean, mustStop: () => boolean): Promise<void> {
     const closeAt = performance.now() + ABORT_ANSWER_MS
-    while (!level.hasOuterEnded && isPending()) {
+    while (!level.hasLeftConnection && isPending()) {
       if (mustStop()) {
         this.#stopRunning(closeAt)
       }
@@ -207,10 +224,6 @@ export class MssqlTransactionCalls {
     const state = this.#connection.state?.name
     return state !== 'LoggedIn' && state !== 'Final'
   }
-}
-
-export function callAfterEnd(): Error {
-  return new Error('This transaction has ended, so this call was not sent')
 }
 
 export function nextTurn(): Promise<void> {

@@ -1,9 +1,12 @@
 import { AdapterType, ConditionAdapterRegistry, ConditionBuilder, KnexConditionAdapter } from '@cleverjs/condition-builder'
 import { Knex } from 'knex'
+import { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 
 import { IdentityMapper } from '../../src'
 import { KnexConnectionScope, KnexRepository } from '../../src/knex'
+
+import { settledWithin } from './support/calls'
 
 interface Row {
   id?: number
@@ -227,6 +230,24 @@ describe('KnexRepository (unit, scripted DB responses)', () => {
       const repository = createRepository(knex)
 
       await expect(repository.insert({ txt: 'a' })).rejects.toThrow(/not found on re-fetch/)
+    })
+  })
+
+  describe('stream() of a database for which knex itself gives the rows', () => {
+    function repositoryOverLibraryStream(): KnexRepository<Row, Row> {
+      const query = { select: () => query, stream: () => Readable.from([{ id: 1, txt: 'a' }]) }
+      return createRepository(Object.assign(() => query, { client: { dialect: 'mysql' } }) as unknown as Knex)
+    }
+
+    it('has the given idle limit too', async () => {
+      const rows = repositoryOverLibraryStream().stream<Row>({}, { idleMs: 50 })
+      const failed = new Promise((resolve) => rows.on('error', resolve))
+
+      expect(await settledWithin(1000, failed)).toMatchObject({ code: 'ERR_STREAM_IDLE' })
+    })
+
+    it('refuses a wrong idleMs', () => {
+      expect(() => repositoryOverLibraryStream().stream<Row>({}, { idleMs: 0 })).toThrow('idleMs must be an integer from 1 to 2147483647, got 0')
     })
   })
 })

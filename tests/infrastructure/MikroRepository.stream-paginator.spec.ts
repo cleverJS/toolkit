@@ -82,9 +82,9 @@ describe.each(databases)('MikroRepository.stream() with a paginator on %s', (dat
       ROWS
     )
 
-    expect(sent).toEqual([
-      'select * from "ro_view_rows" order by "id" asc limit $1',
-      'select * from "ro_view_rows" order by "id" asc limit $1 offset $2',
+    expect(sent.filter((text) => text.includes('ro_view_rows'))).toEqual([
+      expect.stringMatching(/ for select \* from "ro_view_rows" order by "id" asc limit \$1$/),
+      expect.stringMatching(/ for select \* from "ro_view_rows" order by "id" asc limit \$1 offset \$2$/),
     ])
   })
 })

@@ -2,6 +2,7 @@
 
 export { KnexRepository, IKnexRepositoryConfig } from './infrastructure/Knex.repository'
 export { KnexConnectionScope } from './infrastructure/scope/KnexConnectionScope'
+export type { IRowStreamOptions } from './infrastructure/stream/RowStream'
 
 // Bulk insert strategies for KnexRepository
 export { PostgresBulkInsertStrategy } from './infrastructure/bulk-insert/knex/PostgresBulkInsertStrategy'

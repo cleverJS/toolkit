@@ -1,5 +1,18 @@
 import { PassThrough, Readable, Writable } from 'stream'
 
+export const DEFAULT_IDLE_MS = 300_000
+const MAX_IDLE_MS = 2_147_483_647
+
+export function assertIdleMs(idleMs: number): void {
+  if (!(Number.isInteger(idleMs) && idleMs >= 1 && idleMs <= MAX_IDLE_MS)) {
+    throw new Error(`idleMs must be an integer from 1 to ${MAX_IDLE_MS}, got ${idleMs}`)
+  }
+}
+
+export function idleError(message: string): Error {
+  return Object.assign(new Error(message), { code: 'ERR_STREAM_IDLE' })
+}
+
 export function drainedOrClosed(stream: Writable): Promise<void> {
   return new Promise<void>((resolve) => {
     const done = (): void => {
@@ -10,23 +23,6 @@ export function drainedOrClosed(stream: Writable): Promise<void> {
     stream.on('drain', done)
     stream.on('close', done)
   })
-}
-
-export async function pumpRows(rows: () => AsyncIterable<unknown>, destination: PassThrough, readToEnd = false): Promise<void> {
-  for await (const row of rows()) {
-    if (destination.destroyed) {
-      if (readToEnd) {
-        continue
-      }
-      return
-    }
-    if (!destination.write(row) && !destination.destroyed) {
-      await drainedOrClosed(destination)
-    }
-  }
-  if (!destination.destroyed) {
-    destination.end()
-  }
 }
 
 export async function destroyingOnFailure<T>(stream: Readable, work: () => Promise<T>): Promise<T> {
@@ -55,8 +51,16 @@ export async function destroyingOnFailure<T>(stream: Readable, work: () => Promi
  * replayStream.pipe(destination)
  * ```
  */
-export async function peekAndReplayStream<T>(originalStream: Readable): Promise<{ first: T; replayStream: PassThrough }> {
+export function peekAndReplayStream<T>(originalStream: Readable): Promise<{ first: T; replayStream: PassThrough }> {
+  return peekAndReplayWithin<T>(originalStream)
+}
+
+export async function peekAndReplayWithin<T>(
+  originalStream: Readable,
+  limit?: { idleMs: number; message: string }
+): Promise<{ first: T; replayStream: PassThrough }> {
   const outputStream = new PassThrough({ objectMode: true })
+  let isHeldBack = false
 
   // Permanent guard listener: if the original stream errors before the caller
   // attaches a consumer (pipe/pipeline/for-await), the destroy(err) below would
@@ -77,6 +81,7 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
       outputStream.destroy(err)
     }
   }
+  const idle = limit && setTimeout(() => (isHeldBack ? idle?.refresh() : cleanup(idleError(limit.message))), limit.idleMs).unref()
 
   // Forward errors from original stream to output stream
   originalStream.on('error', (err) => {
@@ -85,6 +90,7 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
 
   // Clean up originalStream when outputStream is destroyed
   outputStream.on('close', () => {
+    clearTimeout(idle)
     if (!originalStream.destroyed) {
       originalStream.destroy()
     }
@@ -99,7 +105,9 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
   }
 
   try {
-    const result = await asyncIter.next()
+    const failed = new Promise<never>((_resolve, reject) => outputStream.once('error', reject))
+    const result = await Promise.race([asyncIter.next(), failed])
+    idle?.refresh()
     const firstChunk = result.value as T
     const done = result.done
 
@@ -124,9 +132,13 @@ export async function peekAndReplayStream<T>(originalStream: Readable): Promise<
           return
         }
         if (!outputStream.write(chunk) && !outputStream.destroyed) {
+          isHeldBack = true
           await drainedOrClosed(outputStream)
+          isHeldBack = false
         }
+        idle?.refresh()
       }
+      clearTimeout(idle)
       if (!outputStream.destroyed) {
         outputStream.end()
       }
@@ -154,9 +166,11 @@ function takesNoMoreRows(stream: Writable): Error {
     : Object.assign(new Error('The stream was closed, no more rows can be written'), { code: 'ERR_STREAM_PREMATURE_CLOSE' })
 }
 
-function drainedOrFailed(stream: Writable): Promise<void> {
+function drainedOrFailed(stream: Writable, idleMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
+    const idle = setTimeout(() => onError(idleError(`The stream took no row for ${idleMs} ms`)), idleMs).unref()
     const stopListening = (): void => {
+      clearTimeout(idle)
       stream.off('drain', onDrain)
       stream.off('error', onError)
       stream.off('finish', onEnd)
@@ -178,12 +192,13 @@ function drainedOrFailed(stream: Writable): Promise<void> {
   })
 }
 
-export async function writeRow(stream: Writable, row: unknown): Promise<void> {
+export async function writeRow(stream: Writable, row: unknown, { idleMs = DEFAULT_IDLE_MS }: { idleMs?: number } = {}): Promise<void> {
+  assertIdleMs(idleMs)
   if (stream.errored || stream.writableEnded || stream.destroyed) {
     throw takesNoMoreRows(stream)
   }
   const hasRoom: boolean | undefined = stream.write(row)
   if (hasRoom === false) {
-    await drainedOrFailed(stream)
+    await drainedOrFailed(stream, idleMs)
   }
 }

@@ -17,6 +17,7 @@ import {
   rejectionOf,
   settledWithin,
   sleep,
+  where,
 } from './support/calls'
 import { closeKnexLedger, connectKnexLedger, IKnexItem, IKnexLedger, lockParentsTable, openKnexLedger, seedKnexLedger } from './support/knexLedger'
 import { emptySharedQueueOfKnex, openTransactions, savedCodesOnceClosed, untilRuns } from './support/mssqlSessions'
@@ -29,6 +30,10 @@ const LONG_ROWS_VIEW = 'kro_long_rows'
 const LONG_ROWS = 2_000_000
 
 type TRows = PassThrough & AsyncIterable<IKnexItem>
+
+function settledValueOf(pending: Promise<unknown>): Promise<unknown> {
+  return pending.catch((error: unknown) => error)
+}
 
 async function* lateRow(): AsyncGenerator<{ code: string }> {
   await sleep(100)
@@ -502,10 +507,150 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whe
     TEST_MS
   )
 
+  const updatesNobodyAwaits: [string, () => Promise<unknown>][] = [
+    ['updateOne()', () => ledger.items.updateOne(where({ code: 'dup' }), { code: 'changed' })],
+    ['updateById()', async () => ledger.items.updateById((await admin.items.findOne(where({ code: 'dup' })))!.id, { code: 'changed' })],
+  ]
+
+  async function refusedBehindRunningCall(update: () => Promise<unknown>): Promise<Error> {
+    void caught(Promise.resolve(connection().raw("waitfor delay '00:00:00.2'")))
+    await isRunning('WAITFOR')
+    return rejectionOf(update())
+  }
+
+  it.each(updatesNobodyAwaits)(
+    'the callback returns while an %s nobody awaited still has to send its UPDATE: that is refused, and the transaction rolls back with the refusal as cause',
+    async (_call, update) => {
+      const seen: { update?: Promise<Error> } = {}
+
+      const error = await rejectionOf(
+        transactionLeaving(
+          () => {
+            seen.update = refusedBehindRunningCall(update)
+            return sleep(50)
+          },
+          () => undefined
+        )
+      )
+
+      await expectLeftClean([])
+      expect((await seen.update)?.message).toBe('This transaction has ended, so this call was not sent')
+      expect(error).toBeInstanceOf(TransactionRolledBackError)
+      expect(error.cause).toBe(await seen.update)
+    },
+    TEST_MS
+  )
+
   it(
-    'calls made after the callback returned, while the transaction still waits for an earlier one, are refused and not saved',
+    'a nested callback returns while an updateOne() nobody awaited still has to send its UPDATE: only the nested transaction rolls back',
     async () => {
-      const refused: Promise<Error>[] = []
+      const seen: { nested?: Error } = {}
+
+      await transactionLeaving(
+        async () => {
+          seen.nested = await rejectionOf(
+            ledger.scope.transaction(async () => {
+              await ledger.items.insert({ code: 'n1' })
+              void refusedBehindRunningCall(updatesNobodyAwaits[0][1])
+              await sleep(50)
+            })
+          )
+          await ledger.items.insert({ code: 'o2' })
+        },
+        () => undefined
+      )
+
+      await expectLeftClean(['o1', 'o2'])
+      expect(seen.nested).toBeInstanceOf(TransactionRolledBackError)
+    },
+    TEST_MS
+  )
+
+  type TByHand = [string, (failure: Error) => unknown]
+
+  const endedByHand: TByHand[] = [
+    ['rollback()', (failure) => (connection() as Knex.Transaction).rollback(failure)],
+    ['commit()', () => (connection() as Knex.Transaction).commit('by hand')],
+  ]
+  const throwsAfter: [string, number][] = [
+    ['at once', 0],
+    ['later', 20],
+  ]
+
+  describe.each(endedByHand)('the callback calls %s of knex itself', (how, end) => {
+    async function endAndThrow(failure: Error, waitMs: number): Promise<never> {
+      await caught(Promise.resolve(end(failure)))
+      if (waitMs > 0) {
+        await sleep(waitMs)
+      }
+      throw failure
+    }
+
+    it.each(throwsAfter)(
+      'in a nested transaction, and throws %s: the nested call settles, the next call of the outer transaction is answered, the outer one commits',
+      async (_when, waitMs) => {
+        const failure = new Error('nested callback failed')
+        const seen: { nested?: unknown; next?: string } = {}
+        const nested = async (): Promise<unknown> => {
+          await ledger.items.insert({ code: 'n1' })
+          return endAndThrow(failure, waitMs)
+        }
+
+        const outcome = await outcomeOf(
+          transactionLeaving(
+            async () => {
+              seen.nested = await settledValueOf(ledger.scope.transaction(nested))
+              await sleep(waitMs + 30)
+              seen.next = await outcomeOf(ledger.items.insert({ code: 'o2' }))
+            },
+            () => undefined
+          )
+        )
+
+        await expectLeftClean(['o1', 'o2'])
+        expect(seen).toEqual({ nested: how === 'commit()' ? 'by hand' : failure, next: 'ok' })
+        expect(outcome).toBe('ok')
+      },
+      TEST_MS
+    )
+
+    it(
+      'in the outermost transaction, and throws while a request of somebody else runs on the connection: that request is answered',
+      async () => {
+        const failure = new Error('callback failed')
+        const seen: { other?: Promise<unknown> } = {}
+
+        const settled: unknown = await settledWithin(
+          ANSWER_MS,
+          ledger.scope
+            .transaction(async () => {
+              await ledger.items.insert({ code: 'o1' })
+              await caught(Promise.resolve(end(failure)))
+              seen.other = Promise.resolve(ledger.db.raw("waitfor delay '00:00:00.3'; select 1 as one")).catch((error: unknown) => error)
+              await isRunning('WAITFOR')
+              throw failure
+            })
+            .catch((error: unknown) => error)
+        )
+
+        expect(await seen.other).toEqual([{ one: 1 }])
+        await expectLeftClean(how === 'commit()' ? ['o1'] : [])
+        expect(settled).toBe(how === 'commit()' ? 'by hand' : failure)
+      },
+      TEST_MS
+    )
+  })
+
+  const lateCalls: [string, string, string[], () => Promise<unknown>][] = [
+    ['a raw query', 'commits without it', ['o1', 'slow'], () => sleep(100).then(() => connection()('kro_items').insert({ code: 'late' }))],
+    ['insert()', 'rolls back', [], () => sleep(100).then(() => ledger.items.insert({ code: 'late' }))],
+    ['bulkInsert() with a late first row', 'rolls back', [], () => ledger.items.bulkInsert(Readable.from(lateRow()))],
+  ]
+
+  it.each(lateCalls)(
+    '%s sent after the callback returned, while the transaction still waits for an earlier call, is refused, and the transaction %s',
+    async (_call, _end, saved, late) => {
+      const seen: { late?: Promise<Error> } = {}
 
       const outcome = await outcomeOf(
         transactionLeaving(
@@ -513,21 +658,16 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whe
             await lockParents()
             void caught(insertWaitingForParents())
             await isRunning('INSERT')
-            refused.push(
-              rejectionOf(ledger.items.bulkInsert(Readable.from(lateRow()) as unknown as TRows)),
-              rejectionOf(sleep(100).then(() => ledger.items.insert({ code: 'late' }))),
-              rejectionOf(sleep(100).then(() => connection()('kro_items').insert({ code: 'late' })))
-            )
+            seen.late = rejectionOf(late())
             void sleep(300).then(unlockParents)
           },
           () => undefined
         )
       )
-      const messages = (await Promise.all(refused)).map(({ message }) => message)
 
-      await expectLeftClean(['o1', 'slow'])
-      expect(outcome).toBe('ok')
-      expect(messages).toEqual(Array(3).fill('This transaction has ended, so this call was not sent'))
+      await expectLeftClean(saved)
+      expect(outcome).toBe(saved.length > 0 ? 'ok' : 'TransactionRolledBackError')
+      expect((await seen.late)?.message).toBe('This transaction has ended, so this call was not sent')
     },
     TEST_MS
   )

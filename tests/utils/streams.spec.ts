@@ -145,4 +145,14 @@ describe('peekAndReplayStream', () => {
 
     await vi.waitFor(() => expect(sourceReturned).toHaveBeenCalled(), { timeout: 1000 })
   })
+
+  it('has no idle limit of its own', async () => {
+    const made = vi.spyOn(globalThis, 'setTimeout')
+
+    const { replayStream } = await peekAndReplayStream(Readable.from(['data']))
+
+    expect(made).not.toHaveBeenCalled()
+    made.mockRestore()
+    replayStream.destroy()
+  })
 })

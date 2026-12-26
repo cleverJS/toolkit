@@ -221,7 +221,7 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whe
             ANSWER_MS,
             ledger.scope.transaction(async () => {
               await ledger.items.insert({ code: 'o1' })
-              seen.refused = await rejectionOf(ledger.items.bulkInsert(Readable.from(rowsAfterConnectionCloses()) as unknown as TRows))
+              seen.refused = await rejectionOf(ledger.items.bulkInsert(Readable.from(rowsAfterConnectionCloses())))
             })
           )
         )
@@ -325,7 +325,7 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whe
           settledWithin(
             ANSWER_MS,
             ledger.scope.transaction(async () => {
-              seen.refused = await rejectionOf(batched.bulkInsert(Readable.from(rowsAroundTheClosing()) as unknown as TRows))
+              seen.refused = await rejectionOf(batched.bulkInsert(Readable.from(rowsAroundTheClosing())))
             })
           )
         )

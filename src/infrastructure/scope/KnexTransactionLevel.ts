@@ -2,7 +2,8 @@ import type { Knex } from 'knex'
 
 import { knexDialectOf } from '../knexDialect'
 
-import { callAfterEnd, MssqlTransactionCalls, nextTurn } from './MssqlTransactionCalls'
+import { MssqlTransactionCalls, nextTurn } from './MssqlTransactionCalls'
+import { callAfterEnd } from './refusals'
 import { TransactionLevel } from './TransactionLevel'
 
 export class KnexTransactionLevel extends TransactionLevel {
@@ -12,6 +13,7 @@ export class KnexTransactionLevel extends TransactionLevel {
   readonly #outer?: KnexTransactionLevel
   #mssqlCalls?: MssqlTransactionCalls
   #hasEnded = false
+  #hasSettled = false
 
   public constructor(transaction: Knex.Transaction, outer?: KnexTransactionLevel) {
     super()
@@ -37,48 +39,62 @@ export class KnexTransactionLevel extends TransactionLevel {
     return this.#hasEnded || this.hasOuterEnded
   }
 
+  public get hasLeftConnection(): boolean {
+    return this.#hasSettled || this.hasOuterEnded
+  }
+
   public isWithin(level: KnexTransactionLevel): boolean {
     return this === level || (this.#outer?.isWithin(level) ?? false)
   }
 
-  public override async admitCall(): Promise<void> {
-    await super.admitCall()
-    if (this.hasEnded) {
-      throw callAfterEnd()
+  public override async run<T>(callback: () => Promise<T>): Promise<T> {
+    if (knexDialectOf(this.#transaction) === 'mssql') {
+      this.#mssqlCalls = (this.#outer && this.#outer.#mssqlCalls) ?? (await MssqlTransactionCalls.of(this.#transaction))
+      this.#mssqlCalls.takeOver(this.#transaction, this)
     }
-    const refusal = this.#mssqlCalls?.refusal()
+    return super.run(callback)
+  }
+
+  public inTurn(send: () => Promise<void>): Promise<void> {
+    return this.#mssqlCalls ? this.#mssqlCalls.inTurn(this, send, { isStream: true }) : send()
+  }
+
+  public settled(): void {
+    this.#hasSettled = true
+    this.#mssqlCalls?.goOn(this)
+  }
+
+  public override fail(error: unknown): void {
+    super.fail(error instanceof AggregateError ? error.errors : error)
+  }
+
+  public override async ready(): Promise<void> {
+    await super.ready()
+    const refusal = this.hasEnded || this.#transaction.isCompleted() ? callAfterEnd() : this.#mssqlCalls?.refusal()
     if (refusal) {
       this.fail(refusal)
       throw refusal
     }
   }
 
-  public override async run<T>(callback: () => Promise<T>): Promise<T> {
-    if (knexDialectOf(this.#transaction) !== 'mssql') {
-      return super.run(callback)
+  protected override async earlierCallsSent(): Promise<void> {
+    if (this.#mssqlCalls) {
+      await nextTurn()
     }
-    const calls = (this.#outer && this.#outer.#mssqlCalls) ?? (await MssqlTransactionCalls.of(this.#transaction))
-    calls.takeOver(this.#transaction, this)
-    this.#mssqlCalls = calls
-    try {
-      const value = await super.run(callback)
+  }
+
+  protected override async finishCalls(): Promise<void> {
+    if (this.#mssqlCalls) {
       await nextTurn()
       this.#hasEnded = true
-      await calls.finish(this)
-      this.refuseCommitIfFailed()
-      return value
-    } catch (error) {
-      this.#hasEnded = true
-      await calls.stop(this)
-      throw error
+      await this.#mssqlCalls.finish(this)
     }
   }
 
-  public settled(): void {
-    this.#mssqlCalls?.goOn(this)
-  }
-
-  public override fail(error: unknown): void {
-    super.fail(error instanceof AggregateError ? error.errors : error)
+  protected override async stopCalls(): Promise<void> {
+    if (this.#mssqlCalls) {
+      this.#hasEnded = true
+      await this.#mssqlCalls.stop(this)
+    }
   }
 }

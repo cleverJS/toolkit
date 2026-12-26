@@ -41,7 +41,12 @@ export interface IKnexLedger {
   sent: IStatement[]
 }
 
-function connectionConfig(database: TDatabase, mssqlOptions: Record<string, unknown>, poolSize: number): Knex.Config {
+export function connectionConfig(
+  database: TDatabase,
+  mssqlOptions: Record<string, unknown> = {},
+  poolSize = 1,
+  postgresOptions: Record<string, unknown> = {}
+): Knex.Config {
   if (database === 'mssql') {
     return {
       client: 'mssql',
@@ -64,6 +69,7 @@ function connectionConfig(database: TDatabase, mssqlOptions: Record<string, unkn
       user: process.env.POSTGRES_USER || 'test_db',
       password: process.env.POSTGRES_PASSWORD || 'test_db',
       database: process.env.POSTGRES_DB || 'test_db',
+      ...postgresOptions,
     },
     pool: { min: 0, max: poolSize },
   }

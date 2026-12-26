@@ -1,3 +1,4 @@
+import type { Readable } from 'node:stream'
 import { vi } from 'vitest'
 
 import { IConnectionScope, ITransactionLock } from '../../../src'
@@ -25,7 +26,7 @@ export interface ILockLedger {
   execute: (sql: string) => Promise<TRow[]>
   codes: () => Promise<string[]>
   seed: () => Promise<void>
-  withRowsView: <T>(value: string, use: (ledger: ILockLedger, stream: () => AsyncIterable<unknown>) => Promise<T>) => Promise<T>
+  withRowsView: <T>(value: string, use: (ledger: ILockLedger, stream: () => Readable) => Promise<T>) => Promise<T>
   disconnect: () => Promise<void>
   close: () => Promise<void>
 }

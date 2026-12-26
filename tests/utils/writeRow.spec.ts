@@ -2,7 +2,7 @@ import { once } from 'events'
 import { createServer, get, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
 import { PassThrough, Writable, WritableOptions } from 'stream'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as root from '../../src'
 import * as entry from '../../src/streams'
@@ -242,6 +242,85 @@ describe('writeRow() when the stream stops during the call', () => {
     } finally {
       server.close()
     }
+  })
+})
+
+describe('the idle limit of writeRow()', () => {
+  const FIVE_MINUTES = 300_000
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['five minutes by default', undefined, FIVE_MINUTES],
+    ['the given limit', { idleMs: 50 }, 50],
+  ])('rejects with ERR_STREAM_IDLE after %s, and leaves the stream open and without listeners', async (_name, options, limit) => {
+    const { stream, finishWrite } = finishingWhenTold()
+    const before = listenersOf(stream)
+    const seen: { error?: Error } = {}
+
+    const call = writeRow(stream, { code: 'a' }, options).catch((error: Error) => (seen.error = error))
+    await vi.advanceTimersByTimeAsync(limit - 1)
+    expect(seen).toEqual({})
+    await vi.advanceTimersByTimeAsync(1)
+    await call
+
+    expect(seen.error).toMatchObject({ code: 'ERR_STREAM_IDLE', message: `The stream took no row for ${limit} ms` })
+    expect(stream).toMatchObject({ destroyed: false, writableEnded: false })
+    expect(listenersOf(stream)).toEqual(before)
+    finishWrite()
+  })
+
+  it('makes no timer while the stream has room', async () => {
+    const stream = neverFinishing({ highWaterMark: 100 })
+
+    await writeRow(stream, { code: 'a' })
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each<[string, (stream: Writable, finishWrite: TFinishWrite) => unknown]>([
+    ['the stream has room again', (_stream, finishWrite) => finishWrite()],
+    ['the stream is closed', (stream) => stream.destroy()],
+    ['the stream fails', (stream) => stream.destroy(failure)],
+  ])('leaves no timer when %s', async (_name, end) => {
+    const { stream, finishWrite } = finishingWhenTold()
+
+    const call = writeRow(stream, { code: 'a' }).catch(() => undefined)
+    expect(vi.getTimerCount()).toBe(1)
+    end(stream, finishWrite)
+    await vi.advanceTimersByTimeAsync(0)
+    await call
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not keep the process alive', async () => {
+    vi.useRealTimers()
+    const made = vi.spyOn(globalThis, 'setTimeout')
+    const { stream, finishWrite } = finishingWhenTold()
+
+    const call = writeRow(stream, { code: 'a' })
+    const timer = made.mock.results[0].value as NodeJS.Timeout
+    const keepsAlive = timer.hasRef()
+    finishWrite()
+    await call
+
+    expect(keepsAlive).toBe(false)
+    vi.restoreAllMocks()
+  })
+
+  it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_648])('refuses idleMs %s and writes nothing', async (idleMs) => {
+    const { stream, received } = finishingWhenTold()
+
+    await expect(writeRow(stream, { code: 'a' }, { idleMs })).rejects.toThrow(`idleMs must be an integer from 1 to 2147483647, got ${idleMs}`)
+
+    expect(received).toEqual([])
   })
 })
 

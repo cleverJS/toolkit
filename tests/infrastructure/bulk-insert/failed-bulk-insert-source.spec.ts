@@ -122,7 +122,7 @@ describe.each(pairs)(
       }
     )
 
-    it('rows from a stream of the same transaction, a hook fails on the first row: the next call of the transaction runs, the transaction commits', async () => {
+    it('inside a transaction, a hook fails on the first row: the next call of the transaction runs, the transaction commits', async () => {
       const side = target
       const failure = new Error('hook failed')
       const seen: { rejection?: Error } = {}
@@ -131,7 +131,7 @@ describe.each(pairs)(
         settledWithin(
           TRANSACTION_MS,
           side.transaction(async () => {
-            seen.rejection = await rejectionOf(side.itemsFailingIn('hook', failure).bulkInsert(streamOf(side)))
+            seen.rejection = await rejectionOf(side.itemsFailingIn('hook', failure).bulkInsert(itemsStream(ROWS)))
             await side.items.insert({ code: 'after' })
           })
         )
@@ -142,7 +142,7 @@ describe.each(pairs)(
       expect(await side.items.count(where({ code: 'after' }))).toBe(1)
     }, 10_000)
 
-    it('rows from a stream of the same transaction, the strategy fails: the transaction is rolled back with that error as cause', async () => {
+    it('inside a transaction, the strategy fails: the transaction is rolled back with that error as cause', async () => {
       const failure = new Error('strategy failed')
 
       const error = await rejectionOf(
@@ -150,7 +150,7 @@ describe.each(pairs)(
           TRANSACTION_MS,
           target.transaction(async () => {
             await target.items.insert({ code: 'after' })
-            await caught(target.itemsFailingIn('strategy', failure).bulkInsert(streamOf(target)))
+            await caught(target.itemsFailingIn('strategy', failure).bulkInsert(itemsStream(ROWS)))
           })
         )
       )

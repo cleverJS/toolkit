@@ -23,9 +23,13 @@ export async function openTransactions(observer: Connection, program: string): P
   return counts.reduce<number>((sum, count) => sum + (count as number), 0)
 }
 
+export function runningRequestsSql(program: string): string {
+  return `select r.session_id from sys.dm_exec_requests r join sys.dm_exec_sessions s on s.session_id = r.session_id
+          where s.program_name = '${program}'`
+}
+
 export async function untilRuns(observer: Connection, program: string, ...commands: string[]): Promise<void> {
-  const sql = `select r.session_id from sys.dm_exec_requests r join sys.dm_exec_sessions s on s.session_id = r.session_id
-               where s.program_name = '${program}' and r.command in ('${commands.join("', '")}')`
+  const sql = `${runningRequestsSql(program)} and r.command in ('${commands.join("', '")}')`
   await vi.waitFor(async () => expect(await firstColumnOf(observer, sql)).toHaveLength(1), RUN_MS)
 }
 

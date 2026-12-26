@@ -3,6 +3,7 @@ import type { Client } from 'pg'
 import { PassThrough } from 'stream'
 import { pipeline } from 'stream/promises'
 
+import { callAfterEnd } from '../../scope/refusals'
 import { IBulkInsertOptions, IBulkInsertStrategy } from '../IBulkInsertStrategy'
 import { buildCopyFromStdinSql, copyFrom, createTabRowTransform } from '../shared/pgCopyCsv'
 
@@ -22,6 +23,9 @@ export class PostgresBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
     let rowCount = 0
 
     try {
+      if (knex.isTransaction && (knex as Knex.Transaction).isCompleted()) {
+        throw callAfterEnd()
+      }
       const copyStream = connection.query(copyFrom()(buildCopyFromStdinSql(table, objectToDBmapping)))
 
       // pipeline (unlike .pipe chains) rejects on a failure in ANY stage —

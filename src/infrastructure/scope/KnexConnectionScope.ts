@@ -1,7 +1,10 @@
 import type { Knex } from 'knex'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { Readable } from 'node:stream'
 
 import { knexDialectOf } from '../knexDialect'
+import { knexRows, TKnexRead } from '../stream/knexRows'
+import { IRowStreamOptions, unsupportedByStream } from '../stream/RowStream'
 
 import { IConnectionScope, TransactionOptions } from './IConnectionScope'
 import { ITransactionLock } from './ITransactionLock'
@@ -26,7 +29,11 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
   public async transaction<T>(fn: () => Promise<T>, options?: TransactionOptions): Promise<T> {
     const outer = this.als.getStore()
     const outerLevel = outer ? KnexTransactionLevel.of(outer) : undefined
-    await outerLevel?.admitCall()
+    const open = (): Promise<T> => this.#open(fn, options, outer, outerLevel)
+    return outerLevel ? outerLevel.runNested(open) : open()
+  }
+
+  async #open<T>(fn: () => Promise<T>, options?: TransactionOptions, outer?: Knex.Transaction, outerLevel?: KnexTransactionLevel): Promise<T> {
     const opened: { level?: KnexTransactionLevel } = {}
     try {
       const failure: { afterOuterEnded?: unknown } = {}
@@ -57,6 +64,16 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
 
   public async lock(name: string, options: TLockOptions): Promise<void> {
     await takeTransactionLock(KnexConnectionScope.#lockTransactionOf(this.als.getStore()), name, options)
+  }
+
+  public async stream<R>(query: TKnexRead<R>, options?: IRowStreamOptions): Promise<Readable & AsyncIterable<R>> {
+    const knex = this.getConnection()
+    const level = KnexTransactionLevel.of(knex)
+    const rows = knexRows(knex, query, level)
+    if (!rows) {
+      throw unsupportedByStream(knexDialectOf(knex))
+    }
+    return KnexTransactionLevel.callStream(level, rows, options)
   }
 
   static #lockTransactionOf(transaction: Knex.Transaction | undefined): ILockTransaction | undefined {

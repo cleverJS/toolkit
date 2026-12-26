@@ -5,6 +5,7 @@ export { listWithPagination } from './utils/list-with-pagination'
 export { IRepository, IMapper, IRepositoryHooks } from './infrastructure/IRepository'
 export { buildPrimaryKeyCondition, TPrimaryKeyPayload, TPrimaryKeyValue } from './infrastructure/primary-key'
 export { IFindAll, IFindAllWithSelect, ISort } from './infrastructure/types'
+export type { IRowStreamOptions } from './infrastructure/stream/RowStream'
 export { FieldMapper, FieldMapping, IdentityMapper, MikroIdentityMapper, MikroFieldMapper } from './infrastructure/mapper'
 
 // Connection Scope (interface only — concrete implementations live in ./knex and ./mikro)

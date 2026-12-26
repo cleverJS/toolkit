@@ -1,10 +1,21 @@
 import knex, { Knex } from 'knex'
+import type { Readable } from 'node:stream'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import { LockNotGrantedError, TransactionRolledBackError } from '../../src'
 import { KnexConnectionScope } from '../../src/knex'
 
-import { caught, failingRowOn, firstRowOf, isSqlServerConfigured, outcomeOf, rejectionOf, settledWithin } from './support/calls'
+import {
+  askForSecondRow,
+  caught,
+  failingRowOn,
+  firstRowOf,
+  isSqlServerConfigured,
+  noFailingRow,
+  outcomeOf,
+  rejectionOf,
+  settledWithin,
+} from './support/calls'
 import { TDatabase } from './support/knexLedger'
 import {
   connectImpatientLockLedger,
@@ -307,18 +318,37 @@ function lockSuite(engine: TEngine, database: TDatabase): void {
     expect(sent.filter((text) => text.includes(name))).toEqual([])
   })
 
-  it('the call waits for a stream that was stopped early: when its unread rows fail, the lock is not taken', async () => {
+  async function outcomesOfLockAfterStoppedStream(value: string, stop: (rows: Readable) => Promise<unknown> = firstRowOf): Promise<string[]> {
     const lockOutcomes: string[] = []
-
-    await ledgerOf().withRowsView(failingRowOn(database).value, (ledger, stream) => {
+    await ledgerOf().withRowsView(value, (ledger, stream) => {
       const transaction = ledger.scope.transaction(async () => {
-        await firstRowOf(stream())
+        await stop(stream())
         lockOutcomes.push(await outcomeOf(ledger.scope.lock(NAME, { waitMs: 0 })))
       })
       return settledWithin(5000, caught(transaction))
     })
+    return lockOutcomes
+  }
 
-    expect(lockOutcomes).toEqual(['TransactionRolledBackError'])
+  it('the call waits for a stream that was stopped early: when rows it had asked for fail, the lock is not taken', async () => {
+    const failsLateInSecondRow = 'length(pg_sleep(0.05)::text) + 1 / (n - 2)'
+    const value = database === 'postgresql' ? failsLateInSecondRow : failingRowOn(database).value
+    const failsBeforeFirstRow = engine === 'MikroORM' && database === 'mssql'
+
+    const lockOutcomes = await outcomesOfLockAfterStoppedStream(value, async (rows) => {
+      await askForSecondRow(rows)
+      rows.destroy()
+    })
+
+    expect(lockOutcomes).toEqual(failsBeforeFirstRow ? [] : ['TransactionRolledBackError'])
+  })
+
+  it('the call takes the lock after a stream that was stopped early and whose rows did not fail', async () => {
+    expect(await outcomesOfLockAfterStoppedStream(noFailingRow)).toEqual(['ok'])
+  })
+
+  it.runIf(database === 'postgresql')('the call takes the lock when a row would have failed that the stopped stream never asked for', async () => {
+    expect(await outcomesOfLockAfterStoppedStream(failingRowOn(database).value)).toEqual(['ok'])
   })
 
   it('the same name taken twice in one transaction succeeds', async () => {

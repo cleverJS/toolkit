@@ -1,39 +1,31 @@
-import { PassThrough, Readable } from 'stream'
+import { IReading, IRowStreamOptions, RowStream, TBatches, TMapRow, TReadBatches } from '../stream/RowStream'
 
-import { pumpRows } from '../../utils/helpers/streams'
-
+import { callAfterEnd, callBesideBulkInsert, callBesideStream, streamBesideNested } from './refusals'
 import { TransactionRolledBackError } from './TransactionRolledBackError'
 
-interface ILevelStream {
-  readonly consumer: Readable
-  readonly destination: PassThrough
-  readonly pumped: Promise<void>
-}
-
 export abstract class TransactionLevel {
+  readonly #streams = new Set<RowStream>()
   #failed = false
   #firstError: unknown
-  readonly #streams = new Set<ILevelStream>()
+  #openNested = 0
+  #isBulkInserting = false
+  #isStreamSent = false
 
   public get hasFailed(): boolean {
     return this.#failed
   }
 
-  public static pumpRows(
-    level: TransactionLevel | undefined,
-    rows: () => AsyncIterable<unknown>,
-    destination: PassThrough,
-    consumer: Readable,
-    readToEnd = false
-  ): void {
-    const pumped = level ? level.#track(rows, destination, consumer) : pumpRows(rows, destination, readToEnd)
-    void pumped.catch((error: unknown) => destination.destroy(error as Error))
+  public get isReadingStream(): boolean {
+    return this.#isStreamSent && this.#hasOpenStream()
   }
 
-  public refuseCallIfFailed(): void {
-    if (this.#failed) {
-      throw TransactionRolledBackError.callRefused(this.#firstError)
-    }
+  public static openStream(level: TransactionLevel | undefined, read: TReadBatches, mapRow: TMapRow, options?: IRowStreamOptions): RowStream {
+    return level ? level.#openStream(read, false, options, mapRow) : new RowStream(read, options, mapRow)
+  }
+
+  public static async callStream(level: TransactionLevel | undefined, read: TReadBatches, options?: IRowStreamOptions): Promise<RowStream> {
+    const stream = level ? level.#openStream(read, true, options) : new RowStream(read, options)
+    return stream.opened()
   }
 
   public refuseCommitIfFailed(): void {
@@ -43,22 +35,47 @@ export abstract class TransactionLevel {
   }
 
   public async admitCall(): Promise<void> {
-    await this.#drainsEnded()
-    this.refuseCallIfFailed()
+    this.#refuseWhileConnectionIsTaken()
+    await this.ready()
+  }
+
+  public async runNested<T>(open: () => Promise<T>): Promise<T> {
+    this.#refuseWhileConnectionIsTaken()
+    this.#openNested += 1
+    try {
+      await this.ready()
+      return await open()
+    } finally {
+      this.#openNested -= 1
+    }
+  }
+
+  public async runBulkInsert<T>(insert: () => Promise<T>): Promise<T> {
+    this.#refuseWhileConnectionIsTaken()
+    this.#isBulkInserting = true
+    try {
+      await this.ready()
+      return await insert()
+    } finally {
+      this.#isBulkInserting = false
+    }
   }
 
   public async run<T>(callback: () => Promise<T>): Promise<T> {
-    let value: T
     try {
-      value = await callback()
-    } finally {
-      for (const { destination } of this.#streams) {
-        destination.destroy()
-      }
-      await this.#drainsEnded()
+      const value = await callback()
+      this.#cutStreams()
+      await this.#endedStreamsReleased()
+      this.refuseCommitIfFailed()
+      await this.finishCalls()
+      this.refuseCommitIfFailed()
+      return value
+    } catch (error) {
+      this.#cutStreams()
+      await this.stopCalls()
+      await this.#endedStreamsReleased()
+      throw error
     }
-    this.refuseCommitIfFailed()
-    return value
   }
 
   public fail(error: unknown): void {
@@ -76,6 +93,23 @@ export abstract class TransactionLevel {
     if (!(await TransactionLevel.#answersYes(isOpen))) {
       this.fail(error)
     }
+  }
+
+  public async ready(): Promise<void> {
+    await this.#endedStreamsReleased()
+    this.#refuseCallIfFailed()
+  }
+
+  protected earlierCallsSent(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  protected finishCalls(): Promise<void> {
+    return Promise.resolve()
+  }
+
+  protected stopCalls(): Promise<void> {
+    return Promise.resolve()
   }
 
   static async #answersYes(question: () => PromiseLike<boolean>): Promise<boolean> {
@@ -96,28 +130,64 @@ export abstract class TransactionLevel {
     return error
   }
 
-  #track(rows: () => AsyncIterable<unknown>, destination: PassThrough, consumer: Readable): Promise<void> {
-    const stream: ILevelStream = { consumer, destination, pumped: this.#pumpAfterDrains(rows, destination) }
-    this.#streams.add(stream)
-    const forget = (): void => {
-      this.#streams.delete(stream)
+  #refuseCallIfFailed(): void {
+    if (this.#failed) {
+      throw TransactionRolledBackError.callRefused(this.#firstError)
     }
-    void stream.pumped.then(forget, forget)
-    return stream.pumped
   }
 
-  async #pumpAfterDrains(rows: () => AsyncIterable<unknown>, destination: PassThrough): Promise<void> {
-    await this.admitCall()
+  #refuseWhileConnectionIsTaken(): void {
+    this.#refuseCallIfFailed()
+    if (this.#hasOpenStream()) {
+      throw callBesideStream()
+    }
+    if (this.#isBulkInserting) {
+      throw callBesideBulkInsert()
+    }
+  }
+
+  #hasOpenStream(): boolean {
+    return [...this.#streams].some(({ isOpen }) => isOpen)
+  }
+
+  #openStream(read: TReadBatches, isCall: boolean, options?: IRowStreamOptions, mapRow?: TMapRow): RowStream {
+    this.#refuseWhileConnectionIsTaken()
+    if (this.#openNested > 0) {
+      throw streamBesideNested()
+    }
+    this.#isStreamSent = false
+    const stream = new RowStream((reading) => this.#readOnceAdmitted(read, reading, isCall), options, mapRow)
+    this.#streams.add(stream)
+    void stream.released.then(() => this.#streams.delete(stream))
+    return stream
+  }
+
+  async *#readOnceAdmitted(read: TReadBatches, { stopped }: IReading, isCall: boolean): TBatches {
+    await this.ready()
+    await this.earlierCallsSent()
+    const mayStart = (): boolean => {
+      if (isCall && stopped.aborted) {
+        throw callAfterEnd()
+      }
+      this.#isStreamSent ||= !stopped.aborted
+      return !stopped.aborted
+    }
     try {
-      await pumpRows(rows, destination, true)
+      yield* read({ stopped, mayStart })
     } catch (error) {
       this.fail(error)
       throw error
     }
   }
 
-  async #drainsEnded(): Promise<void> {
-    const drains = [...this.#streams].filter(({ consumer, destination }) => consumer.destroyed || destination.destroyed)
-    await Promise.allSettled(drains.map(({ pumped }) => pumped))
+  #cutStreams(): void {
+    for (const stream of this.#streams) {
+      stream.destroy(new Error('The transaction ended before this stream was read to its end'))
+    }
+  }
+
+  async #endedStreamsReleased(): Promise<void> {
+    const ended = [...this.#streams].filter(({ isOpen }) => !isOpen)
+    await Promise.all(ended.map(({ released }) => released))
   }
 }

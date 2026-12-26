@@ -1,8 +1,11 @@
 import { EntityManager, IsolationLevel as MikroIsolationLevel } from '@mikro-orm/core'
 import { type Kysely, sql } from 'kysely'
 import { AsyncLocalStorage } from 'node:async_hooks'
+import type { Readable } from 'node:stream'
 
 import { detectKyselyDialect, KyselyDialect } from '../bulk-insert/mikro/detectKyselyDialect'
+import { compileKyselyRead, kyselyRows, TKyselyRead } from '../stream/kyselyRows'
+import { IRowStreamOptions, unsupportedByStream } from '../stream/RowStream'
 
 import { IConnectionScope, IsolationLevel, TransactionOptions } from './IConnectionScope'
 import { ITransactionLock } from './ITransactionLock'
@@ -31,8 +34,12 @@ export class MikroConnectionScope implements IConnectionScope<EntityManager>, IT
 
   public async transaction<T>(fn: () => Promise<T>, options?: TransactionOptions): Promise<T> {
     const outer = this.getConnection()
-    await MikroTransactionLevel.of(outer)?.admitCall()
-    const level = new MikroTransactionLevel()
+    const outerLevel = MikroTransactionLevel.of(outer)
+    const open = (): Promise<T> => this.#open(outer, new MikroTransactionLevel(), fn, options)
+    return outerLevel ? outerLevel.runNested(open) : open()
+  }
+
+  async #open<T>(outer: EntityManager, level: MikroTransactionLevel, fn: () => Promise<T>, options?: TransactionOptions): Promise<T> {
     let result: T
     try {
       result = await outer.transactional(
@@ -53,6 +60,16 @@ export class MikroConnectionScope implements IConnectionScope<EntityManager>, IT
 
   public async lock(name: string, options: TLockOptions): Promise<void> {
     await takeTransactionLock(MikroConnectionScope.#lockTransactionOf(this.als.getStore()), name, options)
+  }
+
+  public async stream<R>(query: TKyselyRead<R>, options?: IRowStreamOptions): Promise<Readable & AsyncIterable<R>> {
+    const em = this.getConnection()
+    const kysely = MikroConnectionScope.#kyselyOf(em)
+    const rows = kyselyRows(kysely, compileKyselyRead(kysely, query))
+    if (!rows) {
+      throw unsupportedByStream(detectKyselyDialect(kysely))
+    }
+    return MikroTransactionLevel.callStream(MikroTransactionLevel.of(em), rows, options)
   }
 
   static #lockTransactionOf(em: EntityManager | undefined): ILockTransaction | undefined {
@@ -80,7 +97,11 @@ export class MikroConnectionScope implements IConnectionScope<EntityManager>, IT
   }
 
   static #dialectOf(em: EntityManager): KyselyDialect {
-    return detectKyselyDialect((em as unknown as { getKysely(): Kysely<any> }).getKysely())
+    return detectKyselyDialect(MikroConnectionScope.#kyselyOf(em))
+  }
+
+  static #kyselyOf(em: EntityManager): Kysely<any> {
+    return (em as unknown as { getKysely(): Kysely<any> }).getKysely()
   }
 
   static async #isTransactionOpen(em: EntityManager): Promise<boolean> {

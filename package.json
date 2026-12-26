@@ -10,6 +10,7 @@
     "clean": "rm -rf dist tsconfig.build.tsbuildinfo",
     "check:peers": "node scripts/check-optional-peers.js",
     "check:esm": "node scripts/check-esm-exports.mjs",
+    "check:types": "tsc -p tsconfig.types.json",
     "prepublishOnly": "npm run build",
     "tests": "vitest --config vitest.config.ts",
     "test-coverage": "vitest run --coverage --config vitest.config.ts"
