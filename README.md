@@ -130,6 +130,14 @@ src/
     └── clone/                  # Deep cloning with strategy pattern
 ```
 
+Why transactions and streams work the way they do, and what else was considered, is written down in [`docs/adr/`](https://github.com/cleverJS/toolkit/tree/main/docs/adr):
+
+- [0001](docs/adr/0001-transactions-are-rollback-only.md): a failed repository call makes the transaction rollback-only
+- [0002](docs/adr/0002-stream-of-one-query-without-a-transaction.md): a service streams one query without a transaction
+- [0003](docs/adr/0003-streams-read-with-our-own-reader.md): streams read the rows with our own reader
+- [0004](docs/adr/0004-early-stop-ends-the-query.md): a stream in a transaction is read alone, and an early stop ends its query
+- [0005](docs/adr/0005-own-request-queue-for-knex-on-sql-server.md): a Knex transaction on SQL Server has its own request queue
+
 ## Core Concepts
 
 ### Repository + Mapper
