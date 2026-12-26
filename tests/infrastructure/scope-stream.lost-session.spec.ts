@@ -41,10 +41,12 @@ describe.each(targets)('the session of a stream is lost, %s on %s, pool of one',
   async function readLosingSessionAt10(rows: TRows, restMs: number): Promise<{ read: number; error?: Error }> {
     let read = 0
     let lost: Promise<void> | undefined
+    let connectionEnded: Promise<void> | undefined
     try {
       await forEachRow(rows, async () => {
         read += 1
         if (read === 10) {
+          connectionEnded = new Promise((resolve) => target.connections[0].once('end', resolve))
           lost = server.endSessions(target.program)
           if (restMs > 0) {
             await lost
@@ -60,11 +62,8 @@ describe.each(targets)('the session of a stream is lost, %s on %s, pool of one',
       return { read, error: error as Error }
     } finally {
       await lost
+      await connectionEnded
     }
-  }
-
-  function untilPoolNoticesLossOfIdleConnection(): Promise<void> {
-    return sleep(200)
   }
 
   const moments: [string, number][] = [
@@ -86,7 +85,6 @@ describe.each(targets)('the session of a stream is lost, %s on %s, pool of one',
           } else {
             expect(read).toBe(last)
             expect(last).toBeLessThan(ROWS)
-            await untilPoolNoticesLossOfIdleConnection()
           }
           expect(await answerOf(target, server)).toEqual(ANSWERS)
         },

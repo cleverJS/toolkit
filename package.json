@@ -97,11 +97,11 @@
   "peerDependencies": {
     "@cleverjs/condition-builder": "^1.1.0 || ^2.0.0",
     "@mikro-orm/core": "^7.2.13",
-    "knex": "^3.0.0",
-    "kysely": ">=0.27.0",
+    "knex": ">=3.3.0 <3.4.0",
+    "kysely": ">=0.29.9 <0.30.0",
     "pg": "^8.0.0",
     "pg-copy-streams": "^7.0.0",
-    "tedious": "^19.0.0 || ^20.0.0"
+    "tedious": "^20.0.0"
   },
   "peerDependenciesMeta": {
     "@cleverjs/condition-builder": {

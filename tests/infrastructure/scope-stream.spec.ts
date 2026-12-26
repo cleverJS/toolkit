@@ -1,10 +1,8 @@
 import { addAbortSignal, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { setFlagsFromString } from 'node:v8'
-import { runInNewContext } from 'node:vm'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
-import { drain, firstRowOf, firstRowsOf, forEachRow, rejectionOf, settledWithin, sleep } from './support/calls'
+import { collectGarbage, drain, firstRowOf, firstRowsOf, forEachRow, rejectionOf, settledWithin, sleep } from './support/calls'
 import {
   ANSWER_MS,
   answerOf,
@@ -42,10 +40,8 @@ async function readUntil(rows: TRows, count: number, then: (rows: TRows) => unkn
   return read
 }
 
-function heapInUse(): number {
-  setFlagsFromString('--expose_gc')
-  const collect = runInNewContext('gc') as () => void
-  collect()
+async function heapInUse(): Promise<number> {
+  await collectGarbage()
   return process.memoryUsage().heapUsed
 }
 
@@ -191,12 +187,12 @@ describe.each(targets)('a stream of one query outside a transaction, %s on %s', 
       async () => {
         await open()
         await target.execute('select 1 as one')
-        const before = heapInUse()
+        const before = await heapInUse()
 
         const rows = await read(target)
         await rows[Symbol.asyncIterator]().next()
         await sleep(1000)
-        const held = heapInUse() - before
+        const held = (await heapInUse()) - before
 
         expect(held).toBeLessThan(5_000_000)
         rows.destroy()

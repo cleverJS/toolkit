@@ -1,6 +1,8 @@
 import { Condition, ConditionBuilder } from '@cleverjs/condition-builder'
 import { PassThrough, Readable } from 'stream'
+import { setFlagsFromString } from 'v8'
 import { vi } from 'vitest'
+import { runInNewContext } from 'vm'
 
 export { gate } from '../../../src/infrastructure/stream/gate'
 
@@ -69,6 +71,14 @@ export async function settledWithin<T>(milliseconds: number, pending: Promise<T>
   } finally {
     clearTimeout(timer)
   }
+}
+
+export async function collectGarbage(): Promise<void> {
+  setFlagsFromString('--expose-gc')
+  const collect = runInNewContext('gc') as () => void
+  await new Promise(setImmediate)
+  collect()
+  await new Promise(setImmediate)
 }
 
 export function watchTimers(milliseconds: number): () => { made: number; cleared: number } {

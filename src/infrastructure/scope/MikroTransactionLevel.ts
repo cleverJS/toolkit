@@ -5,7 +5,7 @@ import { TransactionLevel } from './TransactionLevel'
 export class MikroTransactionLevel extends TransactionLevel {
   static readonly #byContext = new WeakMap<object, MikroTransactionLevel>()
 
-  readonly #forks: EntityManager[] = []
+  readonly #forks: WeakRef<EntityManager>[] = []
   #context?: object
 
   public static of(em: EntityManager): MikroTransactionLevel | undefined {
@@ -21,7 +21,7 @@ export class MikroTransactionLevel extends TransactionLevel {
   }
 
   public adopt(fork: EntityManager): void {
-    this.#forks.push(fork)
+    this.#forks.push(new WeakRef(fork))
   }
 
   public failOnDatabaseError(error: unknown): void {
@@ -36,9 +36,12 @@ export class MikroTransactionLevel extends TransactionLevel {
     }
     const outerContext = outer.getTransactionContext<object>()
     const outerLevel = MikroTransactionLevel.of(outer)
-    for (const fork of this.#forks.splice(0)) {
-      fork.setTransactionContext(outerContext)
-      outerLevel?.adopt(fork)
+    for (const reference of this.#forks.splice(0)) {
+      const fork = reference.deref()
+      if (fork) {
+        fork.setTransactionContext(outerContext)
+        outerLevel?.adopt(fork)
+      }
     }
   }
 

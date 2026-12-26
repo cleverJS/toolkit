@@ -35,10 +35,12 @@ pnpm add @cleverjs/condition-builder knex pg
 **For MikroORM repositories (v7.2.13+):**
 
 ```bash
-pnpm add @cleverjs/condition-builder @mikro-orm/core @mikro-orm/postgresql kysely   # or @mikro-orm/mssql
+pnpm add @cleverjs/condition-builder @mikro-orm/core @mikro-orm/postgresql "kysely@^0.29.9"   # or @mikro-orm/mssql
 ```
 
 The `@mikro-orm/core` peer range is `^7.2.13`. Keep the driver package (`@mikro-orm/postgresql` or `@mikro-orm/mssql`) on the same version as `@mikro-orm/core`. [Migrating from 3.x to 4.0](#raise-mikroorm-and-its-driver-package-to-7213-or-later) says why.
+
+The toolkit replaces internal methods of Knex and reads Kysely's results directly, so it admits only versions close to those it was tested with: `knex` 3.3, `kysely` 0.29 from 0.29.9, `tedious` 20. A peer warning about one of them means that this version was not tested.
 
 Entities are recommended to be declared via the `defineEntity()` builder from `@mikro-orm/core` — it's the path MikroORM v7 recommends for new projects, needs no `reflect-metadata`, no tsconfig decorator flags, and is fully type-inferred. If you prefer decorators, install `@mikro-orm/decorators` separately and import from `/legacy` (TypeScript experimental, needs `reflect-metadata` + `metadataProvider: ReflectMetadataProvider`) or `/es` (stage-3 standard).
 
@@ -55,7 +57,7 @@ The Mikro-side `PostgresCopyBulkInsertStrategy` takes a `pg.Pool` directly so th
 **For SQL Server bulk insert (TDS BulkLoad):**
 
 ```bash
-pnpm add tedious    # v19 or v20; @mikro-orm/mssql brings v20
+pnpm add tedious    # v20; @mikro-orm/mssql brings it
 ```
 
 The Mikro-side `MssqlBulkLoadBulkInsertStrategy` takes a caller-managed `ITediousConnectionFactory`; you control connection lifecycle (pool or per-call).
@@ -380,6 +382,8 @@ Two terms used below:
 - **A fork** is a new `EntityManager` made with `em.fork()` from that one, with an empty identity map.
 
 Every `MikroRepository` method that goes through MikroORM works in its own fork. `stream()` and `bulkInsert()` run through Kysely and use no fork. Inside `scope.transaction()` the fork keeps the transaction's context, so the call still runs in the transaction.
+
+What a repository call loaded in a transaction can be garbage-collected as soon as your code drops the result (since 4.1). Before, the transaction kept every row a call had loaded until it ended, about 4 KB for a call that read one row. Results you keep still cost that memory, so process a large import in portions.
 
 A failed write stays in its own fork, and no later flush sends it again. In 3.x all calls of a request shared one `EntityManager`, and the next write of the request could send a failed write again.
 
@@ -1268,6 +1272,7 @@ This is a contract, not a convention: `pnpm check:peers` loads every built entry
 - **Knex on PostgreSQL: a `bulkInsert()` that was not awaited** no longer leaves its rows in the table when the transaction rolls back at that moment.
 - **Knex on SQL Server: an `updateOne()` or `updateById()` that was not awaited**, and whose second statement comes after the callback has returned, now rolls the transaction back. Before, the transaction could commit without the update. On PostgreSQL and with MikroORM it still can, so await every call.
 - **`MikroRepository.stream()` on SQL Server** is slower: 200,000 rows took 0.5 s instead of 0.2 s in our measurement, and it can show changes made after it began. In return, a lost connection no longer hangs it or ends the process. It needs a `tedious` newer than 20.0.0, which [`@mikro-orm/mssql` 7.2.13 or later](#raise-mikroorm-and-its-driver-package-to-7213-or-later) brings. On PostgreSQL, `stream()` became three to four times faster.
+- **Narrower peer ranges:** `knex` `>=3.3.0 <3.4.0` (was `^3.0.0`), `kysely` `>=0.29.9 <0.30.0` (was `>=0.27.0`), `tedious` `^20.0.0` (was `^19.0.0 || ^20.0.0`). A service on another version gets a peer warning, or an error if its package manager is strict about peers. Raise the package.
 
 ## Migrating from 3.x to 4.0
 
