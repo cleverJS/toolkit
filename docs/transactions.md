@@ -14,6 +14,10 @@ await scope.transaction(async () => {
 
 When the callback returns, the transaction commits. When it throws, the transaction rolls back, and the caller gets the same error.
 
+So always throw an error object. A callback can also reject without one, for example through a plain `reject()`. The transaction rolls back and rejects then too, but the caller does not learn the reason. With Knex it gets the error `Transaction rejected with non-error: undefined`, on SQL Server also in place of `null`, `0`, `false` and an empty text. With MikroORM it gets the value itself.
+
+With Knex on PostgreSQL, a lost connection hides the error of the callback. When the connection was lost before the callback threw, the caller gets the error of the connection.
+
 These rules prevent lost data. The sections behind the links give the reasons:
 
 - **A caught database error does not let the transaction commit.** It can then [only roll back](#rollback-only).

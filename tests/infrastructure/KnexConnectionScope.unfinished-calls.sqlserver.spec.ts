@@ -361,12 +361,13 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whe
     ['rejects with undefined', undefined],
     ['throws null', null],
   ])(
-    'a nested callback %s: the next call of the outer transaction is answered, the outer one commits without the nested part',
+    'a nested callback %s: the nested transaction rejects, the next call of the outer one is answered, the outer one commits without the nested part',
     async (_how, reason) => {
+      const seen: { nested?: Error } = {}
       const outcome = await outcomeOf(
         transactionLeaving(
           async () => {
-            await caught(
+            seen.nested = await rejectionOf(
               ledger.scope.transaction(async () => {
                 await ledger.items.insert({ code: 'n1' })
                 throw reason as unknown as Error
@@ -380,6 +381,7 @@ describe.skipIf(!isSqlServerConfigured())('KnexConnectionScope on SQL Server whe
 
       await expectLeftClean(['o1', 'o2'])
       expect(outcome).toBe('ok')
+      expect(seen.nested?.message).toBe('Transaction rejected with non-error: undefined')
     },
     TEST_MS
   )

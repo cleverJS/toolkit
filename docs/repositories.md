@@ -303,7 +303,7 @@ So a wrong id from a request can never become a condition that matches other row
 const rows = await users.findPartial<{ id: number; name: string }>({ select: ['id', 'name'], sort: { name: 'asc' } })
 ```
 
-The type in `<...>` is not checked against the database, so give it the names that the library returns. Without `select`, all fields come back. To get domain names, use `findAll()`, or [`stream()`](streams.md) with `select`. Both use the mapper, but a stream gives the values as the driver sends them.
+The type in `<...>` is not checked against the database, so give it the names that the library returns. Without `select`, all fields come back. To get domain names, use `findAll()`, or [`stream()`](streams.md) with `select`. Both use the mapper, but a stream gives the values as the driver sends them. A stream of `MikroRepository` also does not apply the filters of MikroORM, so it can return rows that `findPartial()` hides. See the warning in [Stream one table](streams.md#stream-one-table).
 
 ### What `insertMany()` returns
 

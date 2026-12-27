@@ -569,6 +569,45 @@ function rollbackOnlySuite(database: TDatabase): void {
     }
   )
 
+  describe.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['an empty text', ''],
+  ])('the callback rejects with %s', (_name, reason) => {
+    const passesThrough = database === 'postgresql' && reason !== undefined
+    const expected: unknown = passesThrough ? reason : new Error('Transaction rejected with non-error: undefined')
+
+    async function insertThenReject(): Promise<void> {
+      await ledger.items.insert({ code: 'o2' })
+      throw reason as unknown as Error
+    }
+
+    it('the transaction rejects, nothing is committed', async () => {
+      expect(await rejectionOf(inTransaction(insertThenReject))).toEqual(expected)
+      expect(await committedCodes(ledger)).toEqual([])
+    })
+
+    it('with an isolation level the transaction rejects too, nothing is committed', async () => {
+      const rejected = rejectionOf(ledger.scope.transaction(insertThenReject, { isolationLevel: 'serializable' }))
+
+      expect(await rejected).toEqual(expected)
+      expect(await committedCodes(ledger)).toEqual([])
+    })
+
+    it('in a nested transaction, that one rejects, the outer one writes on: o1 and o3 are committed', async () => {
+      const seen: { nested?: unknown } = {}
+
+      await inTransaction(async () => {
+        await ledger.items.insert({ code: 'o1' })
+        seen.nested = await rejectionOf(inTransaction(insertThenReject))
+        await ledger.items.insert({ code: 'o3' })
+      })
+
+      expect(seen.nested).toEqual(expected)
+      expect(await committedCodes(ledger)).toEqual(['o1', 'o3'])
+    })
+  })
+
   it('"update, else insert": a not-found update caught inside a transaction lets the insert commit (regression guard)', async () => {
     await inTransaction(async () => {
       await ledger.items.insert({ code: 'o1' })

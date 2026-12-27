@@ -96,6 +96,7 @@ public export() {
 - **The call resolves when the first row is there,** or when the result is empty. An error before that rejects the call. An error after that ends the stream with this error.
 - **Which queries it takes:** a Kysely select or a raw `` sql`…` `` with `MikroConnectionScope`, a Knex select or `knex.raw()` with `KnexConnectionScope`. A raw query needs its row type: `` sql<IRow>`…` `` or `scope.stream<IRow>(knex.raw('…'))`. [Limits of the query](#limits-of-the-query) lists what the query must not contain.
 - **It needs no transaction.** One query is complete in itself. Open a transaction only when several reads must agree, or when the query needs what the transaction has written.
+- **The filters of MikroORM do not apply to your query,** also not those that are on by default. Write them into the query. The warning in [Stream one table](#stream-one-table) says what they can hide.
 
 `stream()` is not part of `IConnectionScope`. Type the scope as the class, as here, or as `Pick<MikroConnectionScope, 'getConnection' | 'stream'>`.
 
@@ -160,6 +161,8 @@ await scope.transaction(async () => {
 
 Without the refusal, such code would work with ten rows and hang with ten thousand.
 
+With MikroORM, `total` can be lower than the number of rows in the file: `count()` applies the filters of MikroORM, and `stream()` does not. Put such a filter into `condition`, as the warning in [Stream one table](#stream-one-table) says.
+
 - **Every kind of call is refused:** repository methods, `bulkInsert()` (also of that very stream), `scope.lock()`, a second stream and a nested transaction. While a nested transaction is open, a stream of the outer one is refused too.
 - **A stream is open from the call that makes it,** also when nobody has read it yet. An empty one must be read or stopped too. After the end of the read, `break` or `destroy()`, the next call works.
 - **To change something for each row,** read the rows into an array first. When there are too many for that, work through them [in parts](#read-a-very-large-result), each part in a transaction of its own. Often one `UPDATE … FROM` or `INSERT … SELECT` does it without a stream.
@@ -214,6 +217,7 @@ async function sendReport(condition: Condition, response: ServerResponse) {
 }
 ```
 
+- **With MikroORM, put the filters of the entity into `condition`.** `count()` applies them, and `stream()` does not. So without this, the total can be lower than the number of rows. See the warning in [Stream one table](#stream-one-table).
 - **Do not send the HTTP answer inside the transaction.** The download speed of the client would decide how long the transaction stays open.
 - **On SQL Server, use `serializable`.** `repeatable read` is no snapshot there: new rows can still appear. With `serializable`, writers wait until the report is written.
 - **Remove the file, also after an error,** as the `finally` does. A small report can be collected in memory instead.

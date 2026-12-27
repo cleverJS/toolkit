@@ -26,6 +26,10 @@ import {
 const TEST_MS = 30_000
 const IDLE_MS = 7_654_321
 const ROWS = 5000
+const TEXT_COLUMN_LENGTH = 60
+const MORE_ROWS_THAN_BUFFERS_HOLD = 3_000_000
+const UNCHANGED_MS = 1000
+const LOST_CONNECTION = /terminating connection|Connection terminated|EPIPE|ECONNRESET/
 
 type TText = Pick<INote, 'text'>
 type TNotes = Readable & AsyncIterable<INote>
@@ -36,6 +40,15 @@ interface IClientInside extends EventEmitter {
 
 function rowsWith(row: TText): TNotes {
   return Readable.from([...numberedNotes('row', ROWS / 2), row, ...numberedNotes('later row', ROWS / 2)])
+}
+
+async function onceUnchanged(count: () => number): Promise<number> {
+  let before = 0
+  while (count() === 0 || count() !== before) {
+    before = count()
+    await sleep(UNCHANGED_MS)
+  }
+  return before
 }
 
 function listenersOf(client: IClientInside): Record<string, number> {
@@ -170,7 +183,7 @@ describe.each<TLibrary>(['MikroORM', 'Knex'])('COPY by bulkInsert(), %s, pool of
     const error = await rejectionOf(settledWithin(5000, target.notes.bulkInsert(Readable.from(rows()))))
     await settledWithin(5000, ended)
 
-    expect(error.message).toMatch(/terminating connection|Connection terminated|EPIPE|ECONNRESET/)
+    expect(error.message).toMatch(LOST_CONNECTION)
     expect(await answerOf(target, server)).toEqual(ANSWERS)
     expect(target.connections).toHaveLength(2)
     expect(await savedNotes(server)).toEqual(['saved before'])
@@ -193,23 +206,19 @@ describe.each<TLibrary>(['MikroORM', 'Knex'])('COPY by bulkInsert(), %s, pool of
       await server.firstColumn('create trigger ss_wait before insert on ss_notes for each row execute function ss_wait()')
       try {
         const seen = { taken: 0 }
-        async function* rows(): AsyncGenerator<TText> {
-          for (const row of numberedNotes('row', 1_000_000)) {
+        function* rows(): Generator<TText> {
+          while (seen.taken < MORE_ROWS_THAN_BUFFERS_HOLD) {
             seen.taken += 1
-            yield row
+            yield { text: `row ${seen.taken}`.padEnd(TEXT_COLUMN_LENGTH, '.') }
           }
-          await Promise.resolve()
         }
-        const source = Readable.from(rows())
-        const inserted = rejectionOf(target.notes.bulkInsert(source))
+        const inserted = rejectionOf(target.notes.bulkInsert(Readable.from(rows())))
 
-        await sleep(1500)
-        const { taken } = seen
+        const taken = await onceUnchanged(() => seen.taken)
         await server.endSessions(target.program)
-        await inserted
 
-        expect(taken).toBeGreaterThan(0)
-        expect(taken).toBeLessThan(500_000)
+        expect(taken).toBeLessThan(MORE_ROWS_THAN_BUFFERS_HOLD)
+        expect((await inserted).message).toMatch(LOST_CONNECTION)
       } finally {
         await server.firstColumn('drop trigger ss_wait on ss_notes')
         await server.firstColumn('drop function ss_wait')

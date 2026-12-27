@@ -58,7 +58,7 @@ Read "Every service", then only the groups of your library and your database. If
 - **`bulkInsert()` and `stream()` use the schema that `insert()` uses.** If the entity names none, that is the schema of the `EntityManager` or of the configuration. Before, they used the table that the database found by its bare name, and that could be another one.
 - **`getTable()` returns `schema.table` in that case,** and no longer the bare name. Look for subclasses that put it into their own SQL as `"${this.getTable()}"` or use it as the name of a lock.
 - **An SQL fragment as a value fails with `COPY` and `BulkLoad`,** for example `` sql`now()` `` of Kysely. Batches still run it. Give a value, or [choose the batches](docs/bulk-insert-strategies.md#choose-the-batches).
-- **`stream()` prefers the name of a property.** It now takes property names in `select`, `sort` and `condition`; column names still work. If a name is a property and also the column of another property, it now means the property.
+- **`stream()` prefers the name of a property.** It now takes property names in `select`, `sort` and `condition`; column names still work. If a name is a property and also the column of another property, it now means the property. Before, a call with a property name that differs from its column failed. Such calls work now, and they return rows without the filters of MikroORM, as every `stream()` of `MikroRepository` does. See the warning in [Stream one table](docs/streams.md#stream-one-table).
 - **A bulk insert strategy of your own gets more.** The rows now include the autoincrement key when the rows have it, and the table can carry a schema. If your strategy hands the rows on to one of the toolkit, pass the whole context on with `{ ...context }`. It holds the new `valueAsSent`, which writes dates and JSON correctly.
 
 **MikroORM on PostgreSQL**
@@ -94,6 +94,10 @@ Read "Every service", then only the groups of your library and your database. If
   - For a column with a default, `undefined` in some rows and a value in others is refused.
 - **Remove a `factory` that you made only to get `BulkLoad`,** and add the line above. With a `factory`, `BulkLoad` still runs only outside a transaction. The changes under "Knex on SQL Server" that name a `factory` then apply to you.
 - **`stream()` is slower:** 200,000 rows took 0.5 s instead of 0.2 s in our measurement. It also no longer shows one moment. When another request changes the column you sort by, a row can be missing or come twice. In return, a lost connection no longer makes it hang or ends the process. For rows that must show one moment, read in a `serializable` transaction.
+
+**Knex, on every database**
+
+- **A callback that calls `rollback()` itself now makes `scope.transaction()` reject,** with the error `Transaction rejected with non-error: undefined`. Before, it resolved with `undefined`, as if the transaction had been saved. In both cases nothing is saved. Look for `rollback()` on what `scope.getConnection()` returns. To roll back, throw an error and catch it outside the transaction: see [Rules inside a transaction](docs/transactions.md#rules-inside-a-transaction). `rollback(error)` with an error rejects with that error, as before.
 
 **Knex on PostgreSQL**
 
@@ -142,6 +146,8 @@ Transactions:
 
 - **Knex on SQL Server: a call of a transaction could run outside it.** That happened with parallel calls, with a call during a stream, and after a lost connection. Its row stayed after a rollback. Now all calls of a transaction run on its own connection, one after another, also raw queries through `scope.getConnection()`.
 - **Knex on SQL Server: a rollback during a running call left the transaction open.** The connection went back to the pool, and later writes on it reported success but were never committed.
+- **Knex on SQL Server: the `isolationLevel` of a transaction stayed on its connection.** Later queries outside a transaction ran with it on that connection, until another transaction changed it. After `serializable`, a slow stream there could make writers wait. Now the connection goes back to the pool with its own level.
+- **Knex: `scope.transaction()` reported success when its callback rejected without a value,** for example through a plain `reject()`, although everything was rolled back. On SQL Server, `null` and an empty text did the same. Now it rejects, also in a nested transaction. When there is no value to pass on, the error is `Transaction rejected with non-error: undefined`.
 - **PostgreSQL: a `bulkInsert()` that was not awaited could keep its rows** although the transaction rolled back.
 - **MikroORM: a transaction kept in memory everything that its repository calls had read,** until it ended: about 80 MB after 20,000 reads. Now only the results that your code still holds stay in memory.
 
@@ -169,7 +175,7 @@ Streams and the rest:
 
 - **A `stream()` could hang when the connection to the database was lost.** Now it ends with an error.
 - **Knex on SQL Server: after a `stream()` that was stopped early, the next query could hang.** A slow reader also made Knex collect the rows in memory.
-- **`MikroRepository.stream()` failed with a paginator on SQL Server,** and with a `TypeError` for an entity that has a one-to-many relation.
+- **`MikroRepository.stream()` failed with a paginator on SQL Server,** and with a `TypeError` for an entity that has a one-to-many relation. Both work now. The rows come without the filters of MikroORM, also without those that are on by default. See the warning in [Stream one table](docs/streams.md#stream-one-table).
 - **Named imports from an ES module failed when the service started,** for example `import { Paginator } from '@cleverjs/toolkit'`.
 - **Knex on MySQL logged a warning at each write** of `KnexRepository`.
 

@@ -1,6 +1,7 @@
 import type { Knex } from 'knex'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Readable } from 'node:stream'
+import type { Connection, Request } from 'tedious'
 
 import { knexDialectOf } from '../knexDialect'
 import { knexRows, TKnexRead } from '../stream/knexRows'
@@ -12,6 +13,11 @@ import { KnexTransactionLevel } from './KnexTransactionLevel'
 import { ILockTransaction, takeTransactionLock, TLockOptions } from './takeTransactionLock'
 
 type TRows = Record<string, unknown>[]
+type TPooledConnection = Connection & { __knexTxId?: string; __knex__disposed?: unknown }
+
+interface IMssqlClient extends Knex.Client {
+  driver: { Request: typeof Request }
+}
 
 export class KnexConnectionScope implements IConnectionScope<Knex>, ITransactionLock {
   private readonly als = new AsyncLocalStorage<Knex.Transaction>()
@@ -37,15 +43,15 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
     const opened: { level?: KnexTransactionLevel } = {}
     try {
       const failure: { afterOuterEnded?: unknown } = {}
-      const value = await (outer ?? this.knex)
-        .transaction(
-          (trx) => {
+      const knex = outer ?? this.knex
+      const value = await KnexConnectionScope.#withConfig(knex, options, (config) =>
+        knex
+          .transaction((trx) => {
             opened.level = KnexTransactionLevel.open(trx, outerLevel)
             return this.#runLevel(opened.level, () => this.als.run(trx, fn), failure)
-          },
-          options?.isolationLevel ? { isolationLevel: options.isolationLevel } : undefined
-        )
-        .finally(() => opened.level?.settled())
+          }, config)
+          .finally(() => opened.level?.settled())
+      )
       if ('afterOuterEnded' in failure) {
         throw failure.afterOuterEnded
       }
@@ -88,6 +94,37 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
         },
       }
     )
+  }
+
+  static async #withConfig<T>(knex: Knex, options: TransactionOptions | undefined, run: (config: Knex.TransactionConfig) => Promise<T>): Promise<T> {
+    const isolationLevel = options?.isolationLevel
+    const config = { isolationLevel, doNotRejectOnRollback: false }
+    const levelStaysOnConnection = isolationLevel && !knex.isTransaction && knexDialectOf(knex) === 'mssql'
+    if (!levelStaysOnConnection) {
+      return run(config)
+    }
+
+    const client = knex.client as IMssqlClient
+    const connection = (await client.acquireConnection()) as TPooledConnection
+    try {
+      return await run({ ...config, connection })
+    } finally {
+      delete connection.__knexTxId
+      await KnexConnectionScope.#restoreLevel(client, connection)
+      await client.releaseConnection(connection)
+    }
+  }
+
+  static async #restoreLevel({ driver }: IMssqlClient, connection: TPooledConnection): Promise<void> {
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const level = connection.getIsolationLevelText(connection.config.options.connectionIsolationLevel)
+        const request = new driver.Request(`set transaction isolation level ${level}`, (error) => (error ? reject(error) : resolve()))
+        connection.execSqlBatch(request)
+      })
+    } catch (error) {
+      connection.__knex__disposed ??= error
+    }
   }
 
   static #errorBeforeRollback(rejection: unknown): unknown {

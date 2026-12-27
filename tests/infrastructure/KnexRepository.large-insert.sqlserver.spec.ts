@@ -1,21 +1,26 @@
 import { Knex } from 'knex'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IdentityMapper, IRepositoryHooks, TransactionRolledBackError } from '../../src'
 import { KnexConnectionScope, KnexRepository } from '../../src/knex'
 
-import { caught, isSqlServerConfigured, numberedItems, rejectionOf } from './support/calls'
+import { caught, isSqlServerConfigured, numberedItems, outcomeOf, rejectionOf, settledWithin, sleep } from './support/calls'
 import {
   closeKnexLedger,
   committedCodes,
   connectKnexLedger,
   IKnexItem,
   IKnexLedger,
+  lockParentsTable,
   openKnexLedger,
   rowsInTransaction,
   seedKnexLedger,
   TNewKnexItem,
 } from './support/knexLedger'
+import { emptySharedQueueOfKnex } from './support/mssqlSessions'
+
+const CLOSE_MS = 1500
+const TEST_MS = 20_000
 
 interface ISentInsert {
   rows: number
@@ -51,6 +56,30 @@ function itemsOver(
     conditionRegistry: ledger.conditionRegistry,
     hooks,
   })
+}
+
+async function outcomeBesideWaitingRequest(ledger: IKnexLedger, rows: TNewKnexItem[], end: 'commit' | 'rollback'): Promise<string> {
+  const { requestQueue } = ledger.db.client as { requestQueue: unknown[] }
+  const parents = await lockParentsTable(ledger)
+  const other = await ledger.db.transaction()
+  const running = Promise.resolve(other('kro_parents').select('*'))
+  const waiting = Promise.resolve(other.raw("waitfor delay '00:00:00.5'; insert into kro_items (code) values ('other')"))
+  await vi.waitFor(() => expect(requestQueue).toHaveLength(1))
+  const [request] = requestQueue
+
+  const outcome = outcomeOf(ledger.items.insertMany(rows))
+  await Promise.race([outcome, untilGone(requestQueue, request)])
+  await parents.release()
+  await Promise.all([running, waiting])
+  await outcome
+  await other[end]()
+  return outcome
+}
+
+async function untilGone(requests: unknown[], request: unknown): Promise<void> {
+  while (requests.includes(request)) {
+    await sleep(1)
+  }
 }
 
 describe.skipIf(!isSqlServerConfigured())('KnexRepository.insertMany of many rows on SQL Server', () => {
@@ -131,6 +160,28 @@ describe.skipIf(!isSqlServerConfigured())('KnexRepository.insertMany of many row
       await single.db.destroy()
     }
   })
+
+  it.each([
+    ['all are saved', numberedItems('r', 2500), 'rollback', { outcome: 'ok', own: 2500, other: 0 }],
+    ['none is saved when the last part fails', withLast(numberedItems('r', 2500), { code: 'dup' }), 'commit', { outcome: 'Error', own: 0, other: 1 }],
+  ] as const)(
+    "outside a transaction, while a request of another transaction waits in Knex's shared list: %s, and the other transaction keeps its row to itself",
+    async (_name, rows, end, expected) => {
+      const beside = connectKnexLedger('mssql', {}, 3)
+      const seen: { outcome?: string } = {}
+      try {
+        seen.outcome = await outcomeBesideWaitingRequest(beside, [...rows], end)
+      } finally {
+        emptySharedQueueOfKnex(beside)
+        await caught(settledWithin(CLOSE_MS, beside.db.destroy()))
+      }
+
+      const codes = await committedCodes(ledger)
+      const own = codes.filter((code) => code !== 'other').length
+      expect({ outcome: seen.outcome, own, other: codes.length - own }).toEqual(expected)
+    },
+    TEST_MS
+  )
 
   it('inside scope.transaction() the parts belong to that transaction and open no savepoint', async () => {
     const undone = new Error('undone')

@@ -288,7 +288,12 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     return rows <= MSSQL_LIMITS.rows && insert.toSQL().bindings.length <= MSSQL_LIMITS.parameters
   }
 
-  async #insertInParts(entities: Record<string, unknown>[]): Promise<unknown> {
+  #insertInParts(entities: Record<string, unknown>[]): Promise<unknown> {
+    const send = (): Promise<unknown> => this.#sendParts(entities)
+    return this.scope.isInTransaction() ? send() : this.scope.transaction(send)
+  }
+
+  async #sendParts(entities: Record<string, unknown>[]): Promise<unknown> {
     const level = await this.#admitCall()
     const columns = new Set(entities.flatMap((entity) => Object.keys(entity)))
     const partSize = maxRowsPerInsert('mssql', columns.size)
