@@ -1,6 +1,6 @@
 # @cleverjs/toolkit — AI Reference
 
-> Concise API reference for AI assistants. Read this instead of exploring the source tree.
+> Concise API reference for AI assistants. Read this instead of exploring the source tree. The pages in `docs/` explain the same with examples; `CHANGELOG.md` says what a new version changes for a service.
 
 ## Package overview
 
@@ -12,7 +12,7 @@ TypeScript library: generic Repository pattern, bulk insert strategies, connecti
 // Engine-agnostic core: interfaces, mappers, utilities, IBulkInsertStrategy contract
 import { IRepository, IConnectionScope, ITransactionLock, TransactionRolledBackError, LockNotGrantedError, FieldMapper, IdentityMapper, Paginator, ... } from '@cleverjs/toolkit'
 
-// Knex-backed repository, scope, and bulk insert strategies (no load-time peers; drivers loaded on use)
+// Knex-backed repository, scope, and bulk insert strategies (drivers loaded on use)
 import { KnexRepository, KnexConnectionScope, resolveBulkInsertStrategy, ... } from '@cleverjs/toolkit/knex'
 
 // MikroORM-backed repository, scope, and Kysely-based bulk insert strategies (load-time peers: @mikro-orm/core, kysely)
@@ -62,9 +62,13 @@ interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity 
 
 **Constraints:**
 - `findAll` / `findPartial` / `stream`: when `paginator` is provided with `limit > 1`, `sort` is **required** (throws otherwise); `stream` needs it with any `paginator`.
+- `conditionRegistry` starts empty: register `KnexConditionAdapter` (`AdapterType.KNEX`), or `MikroOrmConditionAdapter` (`AdapterType.MIKROORM`) plus `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `stream()`. Without it, the first call with a condition throws `Serializer '...' not registered`.
+- A condition without fields matches every row, also in `update()` and `delete()`.
+- `findPartial` and `insertMany` do not map their result. `findPartial`: column names with Knex, property names plus the primary key with MikroORM. `insertMany`: the saved rows with Knex, the primary keys with MikroORM.
+- **`MikroRepository.stream` applies no MikroORM filters,** also not those that are on by default (soft delete, tenant), and no condition of a single-table inheritance. `findAll` applies them. Put such a filter into `condition`.
 - `select`, `sort` and `condition` take domain names. `MikroRepository.stream` takes property and column names too (4.1; before, only column names); a name that is both means the property. Its rows have domain names, a relation as its key, and values as the driver gives them (PostgreSQL: a time as text).
-- `findById` / `updateById` / `deleteById`: sugar over `findOne`/`updateOne`/`delete` with an equality condition on `repository.primary`. Scalar for a single-column key; `{ column: value }` (keys = `repository.primary`, DB-side names) for composite keys. Throw on: no primary key configured, nullish id, scalar for composite key, missing/extra/null keys in the object payload — misuse never widens the filter. Helper `buildPrimaryKeyCondition(primary, id)` is exported for custom implementations.
-- `updateOne`: throws if zero or more than one entity matches the condition, and (KnexRepository) if the row is deleted between its SELECT and UPDATE — run inside `scope.transaction()` to prevent rather than detect that race.
+- `findById` / `updateById` / `deleteById`: sugar over `findOne`/`updateOne`/`delete` with an equality condition on `repository.primary`. Scalar for a single-column key; `{ name: value }` for composite keys, with the names in `repository.primary`: column names with Knex, property names of the entity with MikroORM, never domain names. Throw on: no primary key configured, nullish id, scalar for composite key, missing/extra/null keys in the object payload — misuse never widens the filter. Helper `buildPrimaryKeyCondition(primary, id)` is exported for custom implementations.
+- `updateOne`: throws if zero or more than one entity matches the condition, and (KnexRepository) if the row is deleted between its SELECT and UPDATE. A transaction at the default isolation level does not prevent that. `MikroRepository` does not notice such a delete: it returns the object as if saved. It also sends only the fields that differ from the row it read, so a concurrent change can stay. When the update must depend on the current value, use `update(condition, data)` and check the returned number.
 - `KnexRepository.insert` / `updateOne` use `INSERT/UPDATE ... RETURNING` on PostgreSQL/MSSQL. On dialects without RETURNING (e.g. MySQL) they re-fetch the row with one extra SELECT (by payload PK values, else by `insertId` — trusted only on mysql/mysql2, single-column PK, positive integer). If the row cannot be identified, they throw — configure `primary`.
 - SQL Server: `KnexRepository.insertMany` splits an insert above 2098 parameters or 1000 rows into several statements in one transaction. On a table with an insert trigger, `insert` / `insertMany` fail with error 334 (`updateOne` / `updateById` of `KnexRepository` with an update trigger); for `MikroRepository`, set `hasTriggers: true` on the entity.
 
@@ -172,10 +176,10 @@ interface IMikroRepositoryConfig<DBEntity extends BaseEntity = any, DomainEntity
 - Outside a transaction, a change made through the EntityManager (`scope.getConnection()`, `em.create`) or to a `findPartial()` result is not saved by a repository write. Inside `scope.transaction()`, MikroORM flushes the transaction's EntityManager at commit: everything in it is saved then, including entities loaded through `scope.getConnection()` before or inside the transaction and `em.create(...)` made inside it.
 - `insert` / `insertMany` / `updateOne` / `updateById` replace a saved related entity (or its `ref()`) with the fork's own reference holding only the key (`update()` by condition does not). A mapper's `toEntity` must not read other fields of related entities; a change to a held related entity is not saved. A new related entity without a primary key is passed as it is: after a failed write it keeps an id and stays marked saved, so it must not be reused.
 - Lazy loading (`Reference.load()`, `Collection.init()`, `wrap(e).init()`) works after a transaction ends, because `MikroConnectionScope` moves the call forks to the enclosing transaction, or out of any transaction after the outermost one. A custom `IConnectionScope` that runs its own transaction does not get this.
-- Unit tests that mock the EntityManager must provide `fork()`, `getTransactionContext()` and the fork's `getUnitOfWork(false).getIdentityMap()`. `bulkInsert()` and `stream()` (4.1) also call `getDriver().getSchemaName()` and `getPlatform().getDefaultSchemaName()`.
+- Unit tests that mock the EntityManager must provide `fork()`, `getTransactionContext()` and the fork's `getUnitOfWork(false).getIdentityMap()`. `bulkInsert()` and `stream()` (4.1) also call `getDriver().getSchemaName()` and `getPlatform().getDefaultSchemaName()`, and `stream()` calls `compile()` on the Kysely query. A mocked Knex transaction needs `isCompleted()`.
 - Subscribers receive the call's fork as `args.em`. Calls on `orm.em` outside `RequestContext` work.
 
-Full list for services upgrading: README, "Migrating from 3.x to 4.0".
+Full list for services upgrading: `docs/upgrading-to-4.0.md`, then `CHANGELOG.md`.
 
 **MikroORM 7 setup notes:**
 
@@ -188,7 +192,7 @@ Full list for services upgrading: README, "Migrating from 3.x to 4.0".
 
 ```ts
 class KnexRepository<
-  DBEntity extends Record<string, unknown>,
+  DBEntity,
   DomainEntity,
   TPrimaryKey extends keyof DomainEntity = never
 > implements IRepository<DomainEntity, TPrimaryKey> {
@@ -212,7 +216,9 @@ interface IKnexRepositoryConfig<DomainEntity = any> {
 
 ## 2. Connection scope (transactions)
 
-Uses `AsyncLocalStorage` internally. Nested `transaction()` calls create savepoints.
+Uses `AsyncLocalStorage` internally. Nested `transaction()` calls create savepoints; an `isolationLevel` on a nested one is ignored without an error.
+
+**Create one scope instance per database and give it to every repository.** A `KnexRepository` on another scope instance writes outside the transaction, on its own connection: its rows stay after a rollback, and nothing reports it. The same holds for a `MikroConnectionScope` built on another fork.
 
 ```ts
 type IsolationLevel = 'read uncommitted' | 'read committed' | 'repeatable read' | 'serializable'
@@ -238,7 +244,7 @@ interface IConnectionScope<TConnection = unknown> {
 - A failed nested transaction (savepoint) does not make the outer one rollback-only. On SQL Server the scope then checks `select @@trancount`; 0 (or a failed check) makes the outer one rollback-only too (1205, 245, 3998 end the whole transaction).
 - Not covered: raw queries (`scope.getConnection()`, `em.execute()`, `getKysely()`; sent even in a rollback-only transaction), queries a repository subclass sends itself, a transaction the toolkit did not open: a custom `IConnectionScope` with its own transaction, or `orm.em.transactional()` called directly (Mikro calls, `bulkInsert()` included, run in it, but no rollback-only, open streams do not end with it, no SQL Server check). `knex.transaction()` called directly: every `KnexRepository` call runs outside it (`KnexConnectionScope` returns the base knex), as in 3.x.
 
-Rules for code inside `scope.transaction()` (details and examples: README, "Connection Scope (Transactions)"):
+Rules for code inside `scope.transaction()` (details and examples: `docs/transactions.md`, `docs/streams.md`, `docs/bulk-insert.md`):
 
 - Let a database error propagate or rethrow it; to go on after an error, run the step in a nested `scope.transaction()` and catch outside it.
 - Never call `commit()` / `rollback()` on what `scope.getConnection()` returns: return from the callback to commit, throw from it to roll back.
@@ -267,7 +273,7 @@ await scope.transaction(async () => {
 - Held until the outermost transaction ends, or until the nested transaction that took it rolls back. No `unlock()`. Outside `scope.transaction()` it throws.
 - `waitMs`: integer, 0 = do not wait. `mode`: default `'exclusive'`. `name`: 1 to 255 characters, compared exactly. Do not go from shared to exclusive on one lock in a transaction (deadlock).
 - Not granted → `LockNotGrantedError` (`lockName`, `reason: 'timeout' | 'deadlock'`; `'deadlock'` only on SQL Server, PostgreSQL raises `40P01`). Other database errors arrive unchanged.
-- Any error of `lock()` makes the transaction rollback-only. To retry or go on without the lock: `await scope.transaction(() => scope.lock(...))` nested, catch outside it; the lock survives the nested commit.
+- Any error of `lock()` makes the transaction rollback-only, except a refusal with `ERR_STREAM_OPEN` / `ERR_BULK_INSERT_OPEN`: caught, the transaction commits without the lock. To retry or go on without the lock: `await scope.transaction(() => scope.lock(...))` nested, catch outside it; the lock survives the nested commit.
 - PostgreSQL: throws in `repeatable read` and `serializable` (reads after the wait would be stale). SQL Server: all levels. Keep `waitMs` below the driver's request timeout (SQL Server) and `statement_timeout` (PostgreSQL).
 - Several locks: one fixed order, one after another.
 - `lock()` is not in `IConnectionScope`: type the scope as `IConnectionScope & ITransactionLock`; a custom scope delegates to the scope that opened the transaction.
@@ -282,9 +288,9 @@ isDeadlock(error: unknown): boolean                                  // 40P01, 4
 
 - They look inside `TransactionRolledBackError`, `LockNotGrantedError`, arrays and `AggregateError`, not inside any other `cause`. Other databases and other values: `false`, never a throw. Rethrow on `false`.
 
-**Complex reads** (joins, grouping, window functions): a class that takes `IConnectionScope<EntityManager>`, with `EntityManager` from the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`), and builds the query on `scope.getConnection().getKysely<IDatabase>()` in each call, so it runs in the open transaction. Apply a `Condition` with `registry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY).serialize(condition)(query)`. Creating the scope needs `new MikroConnectionScope(orm.em) as unknown as IConnectionScope<EntityManager> & ITransactionLock`. Example: README, "Complex reads".
+**Complex reads** (joins, grouping, window functions): a class that takes `MikroConnectionScope` and builds the query on `(scope.getConnection() as unknown as EntityManager).getKysely<IDatabase>()` in each call, so it runs in the open transaction. `EntityManager` comes from the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`), because the one of `@mikro-orm/core` has no `getKysely()`. `KnexConnectionScope.getConnection()` needs no cast. Apply a `Condition` with `registry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY).serialize(condition)(query)`. Example: `docs/complex-reads.md`.
 
-**Stream one query (4.1),** on both scope classes, PostgreSQL and SQL Server only; not in `IConnectionScope` (add `& Pick<MikroConnectionScope, 'stream'>` to the type of the scope and to the cast):
+**Stream one query (4.1),** on both scope classes, PostgreSQL and SQL Server only; not in `IConnectionScope`, so type the scope as the class or as `Pick<MikroConnectionScope, 'getConnection' | 'stream'>`:
 
 ```ts
 // query: a Kysely select or raw sql`...` (MikroConnectionScope), a Knex select or raw() (KnexConnectionScope); not run yet
@@ -294,7 +300,7 @@ stream<R>(query, options?: { idleMs?: number }): Promise<Readable & AsyncIterabl
 - Resolves at the first row; an error before it rejects the call, a later one destroys the stream. Read with `for await` or `pipeline()`, never `.pipe()` or bare `on('data')` (they do not learn of a failure).
 - Needs no transaction: it holds one pool connection until it ends, fails, is stopped, or nobody takes a row for `idleMs` (default 5 minutes, code `ERR_STREAM_IDLE`). A service may return it to the controller. `repository.stream(payload, { idleMs })` reads the same way. The type of the options, `IRowStreamOptions`, comes from the root, `/knex` and `/mikro`.
 - Report whose parts must agree: in `scope.transaction()` (`repeatable read` on PostgreSQL, `serializable` on SQL Server) write all parts to a file, send the file after the transaction. Never send the HTTP answer inside the transaction.
-- One select only, never a text that writes: outside a transaction, an early stop undoes the write without an error (`knex.raw()` on SQL Server). (PostgreSQL can lose the rows of a second statement without an error). MikroORM on SQL Server: no second statement, `for json` / `for xml` / `into` / `declare`, at most 2094 parameters, no column named `ROWSTAT` (lost without an error), and rows can show changes made after the read began. Kysely plugins added to the query do not change the rows. `.timeout()` / `.options()` of a Knex query are ignored.
+- One select only, never a text that writes: outside a transaction, an early stop undoes the write without an error (`knex.raw()` on SQL Server). (PostgreSQL can lose the rows of a second statement without an error). MikroORM on SQL Server: no second statement, `for json` / `for xml` / `into` / `declare`, at most 2094 parameters, no column named `ROWSTAT` (lost without an error), and the stream shows no single moment: a row whose sort value changes meanwhile can be missing or come twice (use a `serializable` transaction when every row must come once). Kysely plugins added to the query do not change the rows. `.timeout()` / `.options()` of a Knex query are ignored.
 - Knex on SQL Server with READ_COMMITTED_SNAPSHOT OFF: a resting reader keeps some rows locked.
 
 ---
@@ -322,11 +328,11 @@ MikroORM.init({ /* ... */ onCreateConnection: allowBulkLoad })
 - One table is filled. Relation: insert the parents first and give their keys (`{ user: 1 }`). Never give a related object, a loaded one included: into a text key it can be stored as JSON text without an error.
 - One type for a field in all rows. In batches on SQL Server, a number beside a text changes the text (`1` and `'007'` → `7`).
 - A field that no row has, `undefined`, and with Mikro `null` for an autoincrement key: the default of the database. Any other `null` stays `NULL`.
-- `Date`, `Buffer`, `bigint`, arrays, and objects for JSON columns are encoded; `FallbackBulkInsertStrategy` of Knex does not encode them, so `JSON.stringify()` an array for a JSON column there. A `Date`: Mikro as `insert()` stores it; Knex with COPY in the time zone of the process.
-- What the database refuses is its own error. Only a too long text with BulkLoad gives an error that names the column, with 4815 on the `cause`. The toolkit does not switch to another way because of a table or a value. Mikro goes in batches only when that strategy is configured, a BulkLoad with a `factory` runs inside a transaction, the database has no fast way, `pg` or `pg-copy-streams` is missing, or `allowBulkLoad` is not set (the last two with one warning per process; Knex throws without the packages).
+- `Date`, `Buffer`, `bigint`, arrays, and objects for JSON columns are encoded; `FallbackBulkInsertStrategy` of Knex does not encode them, so `JSON.stringify()` an array for a JSON column there, and `String()` a `bigint` on SQL Server. A `Date`: Mikro as `insert()` stores it; Knex with COPY in the time zone of the process.
+- What the database refuses is its own error. Two kinds name the column. BulkLoad of Knex, or with a `factory`: a value that the driver refuses, `Column "price": Invalid number.`, without a `number`. Any BulkLoad: a too long text, with 4815 on the `cause` (Mikro: only above 4,000 characters, below that 2628 of the server). The toolkit does not switch to another way because of a table or a value. Mikro goes in batches only when that strategy is configured, a BulkLoad with a `factory` runs inside a transaction, the database has no fast way, `pg` or `pg-copy-streams` is missing, or `allowBulkLoad` is not set (the last two with one warning per process; Knex throws without the packages).
 - BulkLoad runs no `INSERT` trigger, and checks no foreign key and no `CHECK` (they become not trusted). Nor does it run the `INSTEAD OF` trigger of a view: the rows go straight into the table behind it. `bulkOptions: { checkConstraints: true, fireTriggers: true }` turns the checks and the triggers on, also the one of a view; the load is slower. Without these options such a table needs the right `ALTER` (else 5304).
 - BulkLoad writes no identity column: Mikro refuses a given id with `ERR_BULK_INSERT_FIELDS`; Knex, and Mikro with a `factory`, leave identity and computed columns out without an error. COPY stores a given id.
-- COPY ignores a rule (`CREATE RULE`) without an error. PostgreSQL refuses COPY into a view (42809), and into a table with row level security for a role that the policies count for (0A000). For these use `insertMany()` or `bulkInsertStrategy: new KyselyChunkedBulkInsertStrategy()` (Knex: `new FallbackBulkInsertStrategy()`).
+- COPY ignores a rule (`CREATE RULE`) without an error. PostgreSQL refuses COPY into a view without an `INSTEAD OF INSERT` trigger (42809), and into a table with row level security for a role that the policies count for (0A000). For these use `insertMany()` or `bulkInsertStrategy: new KyselyChunkedBulkInsertStrategy()` (Knex: `new FallbackBulkInsertStrategy()`).
 - An SQL fragment as a value fails: `raw()` of MikroORM always, `sql` of Kysely and `knex.raw()` with COPY and BulkLoad.
 - Mikro with BulkLoad: the messages of SQL Server errors 245 and 2628 (text too long) can show the value; `number` is on the error itself. Knex: 4815, with `number` on the `cause`.
 - The columns of the table are read once per table and repository, on the connection of the insert, and not again. Create a new repository after changing them (SQL Server: or `cacheSchema: false`).
@@ -539,7 +545,8 @@ Skips `count` call when `paginator.getTotal() > 0` or `paginator.isSkipTotal()`.
 removeNullish<T>(obj: T): Partial<T>         // strips null and undefined values
 removeUndefined<T>(obj: T): Partial<T>       // strips only undefined (keeps null)
 getKeyByValue<T>(enumObj: T, value): keyof T | null  // reverse enum lookup
-isEmptyObject(obj): boolean                   // recursive; { a: null } → true; class instances (Date, Map, ...) are opaque values → non-empty
+isEmptyObject(obj): boolean                   // recursive; { a: null } → true; class instances (Date, Map, ...) inside it are opaque values → non-empty
+isPlainObject(value): boolean                 // false for arrays, null and class instances
 intersect(setA: Set, setB: Set): Set          // set intersection
 ```
 
@@ -596,7 +603,7 @@ type PropertySchema<T> = { /* data-only keys of T (strips methods) */ }
 ## 8. End-to-end usage example
 
 ```ts
-import { Condition, ConditionAdapterRegistry } from '@cleverjs/condition-builder'
+import { AdapterType, ConditionAdapterRegistry, ConditionBuilder, KnexConditionAdapter } from '@cleverjs/condition-builder'
 import { FieldMapper, Paginator, listWithPagination } from '@cleverjs/toolkit'
 import { KnexConnectionScope, KnexRepository } from '@cleverjs/toolkit/knex'
 import Knex from 'knex'
@@ -622,6 +629,7 @@ const mapper = new FieldMapper<User, UserRow>({ name: 'full_name' })
 const knex = Knex({ client: 'pg', connection: '...' })
 const scope = new KnexConnectionScope(knex)
 const conditionRegistry = new ConditionAdapterRegistry()
+conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
 const repo = new KnexRepository<UserRow, User, 'id'>(scope, mapper, {
   table: 'users',
   primary: ['id'],
@@ -629,7 +637,7 @@ const repo = new KnexRepository<UserRow, User, 'id'>(scope, mapper, {
 })
 
 // 5. Query
-const condition = new Condition({ email: Condition.EQ, value: 'test@example.com' })
+const condition = ConditionBuilder.create({ email: 'test@example.com' }).build()
 const user = await repo.findOne(condition)
 
 // 6. Paginated list
@@ -649,7 +657,7 @@ await scope.transaction(async () => {
 
 All optional except `@cleverjs/condition-builder`. PostgreSQL 17 and later is supported, tested on 18.
 
-**Load-time vs. call-time.** Only `/mikro` requires peers to import at all: `@mikro-orm/core` and `kysely`. Driver peers (`tedious`, `pg`, `pg-copy-streams`) are resolved on first use inside the strategy that needs them — so importing `/knex` or `/mikro` never forces a driver you do not use, and a Postgres-only service needs no MSSQL driver. Hitting a driver-backed path without its peer throws `"<feature> requires the optional peer dependency '<pkg>', which is not installed. Install it: pnpm add <pkg>"`.
+**Load-time vs. call-time.** The root, `/knex` and `/mikro` need `@cleverjs/condition-builder` to be imported, and `/mikro` also `@mikro-orm/core` and `kysely`. `/objects` and `/streams` need nothing. Driver peers (`tedious`, `pg`, `pg-copy-streams`) are resolved on first use inside the strategy that needs them — so importing `/knex` or `/mikro` never forces a driver you do not use, and a Postgres-only service needs no MSSQL driver. Hitting a driver-backed path without its peer throws `"<feature> requires the optional peer dependency '<pkg>', which is not installed. Install it: pnpm add <pkg>"`.
 
 When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature, () => require(name))` from `src/infrastructure/bulk-insert/shared/optionalPeer.ts`, write type-only peer imports as `import type`, and never re-export an engine's modules from a barrel another engine's entry reaches. `pnpm build && pnpm check:peers` enforces this.
 
