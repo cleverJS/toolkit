@@ -212,11 +212,13 @@ describe('MssqlSchemaInspector (unit)', () => {
       await expect(inspector.inspect('dbo.ghost')).rejects.toThrow(/dbo\.ghost/)
     })
 
-    it('throws on an unsupported column type', async () => {
-      const { knex } = createFakeKnex([row({ name: 'geo', data_type: 'geography' })])
-      const inspector = new MssqlSchemaInspector(knex)
+    it('throws on an unsupported column type only when that type is used', async () => {
+      const { knex } = createFakeKnex([row({ name: 'id' }), row({ name: 'geo', data_type: 'geography' })])
 
-      await expect(inspector.inspect('dbo.places')).rejects.toThrow(/Unsupported MSSQL column type/)
+      const [id, geo] = await new MssqlSchemaInspector(knex).inspect('dbo.places')
+
+      expect(id.type).toBe(TYPES.Int)
+      expect(() => geo.type).toThrow('Unsupported MSSQL column type for bulk insert: "geography"')
     })
   })
 })

@@ -85,7 +85,7 @@ It runs on a connection of MikroORM. When `pg` or `pg-copy-streams` is missing, 
 | `inspector` | `MssqlSchemaInspector` | Tells the strategy which columns the table has. See [An inspector of your own](#an-inspector-of-your-own). |
 | `onError` | none | `(connection, error) => void`, called when a load outside a transaction fails, before its connection is closed. An error it throws is ignored. |
 
-**The table must consist of types that this strategy knows.** With a column of another type, such as `xml`, `geography`, `hierarchyid`, `sql_variant` or `rowversion`, the insert fails with `Unsupported MSSQL column type for bulk insert`. This also happens when your rows do not contain that column. Pass an inspector that leaves the column out, or choose the batches.
+**The rows must contain only types that this strategy knows.** When they have a field for a column of another type, such as `xml`, `geography`, `hierarchyid` or `sql_variant`, the insert fails with `Unsupported MSSQL column type for bulk insert`. [Choose the batches](#choose-the-batches) for such a table. A column that your rows do not have may be of any type.
 
 ## SQL Server with MikroORM: `MssqlBulkLoadBulkInsertStrategy`
 
@@ -168,7 +168,7 @@ const bulkInsertStrategy = resolveMikroBulkInsertStrategy({ kysely: orm.em.getKy
 
 ## An inspector of your own
 
-An inspector tells a strategy for SQL Server which columns the table has. The one of the toolkit reads them from the database. Write your own to leave out a column that the strategy does not know, or to save the query:
+An inspector tells a strategy for SQL Server which columns the table has. The one of the toolkit reads them from the database. Write your own to save that query:
 
 ```typescript
 import { IMssqlSchemaInspector, MssqlBulkInsertStrategy, resolveTediousDataType } from '@cleverjs/toolkit/knex'
@@ -267,7 +267,7 @@ class IntoStaging implements IBulkInsertStrategy<Knex> {
 
 ### Names of tables
 
-A dot in the name separates the schema from the table: `import.prices`. The strategies quote the parts, with one exception: `BulkLoad` with `KnexRepository`, or with a `factory`, takes the name as it is. When a name there has a hyphen or a space, or is a reserved word, write the brackets yourself: `table: '[price-list]'`. Without them the insert fails with an `AggregateError` that has no message, and the reason is in `error.errors`.
+A dot in the name separates the schema from the table: `import.prices`. The strategies quote the parts, so a name may have a hyphen or a space, or be a reserved word. With `KnexRepository` on SQL Server you can also write the brackets yourself, and `BulkLoad` then uses the name as you wrote it. A name that itself has a dot, such as `[dbo].[price.list]`, works only with `BulkLoad`. The other methods of the repository and the batches split it at each dot.
 
 On SQL Server, a name without a schema means the default schema of the database user. The names of columns are compared without case there, and an exact match wins.
 

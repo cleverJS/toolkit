@@ -156,6 +156,8 @@ Values that `bulkInsert()` stored wrong. The first three hold for `KnexRepositor
 Bulk inserts and large inserts:
 
 - **SQL Server refused batches and `KnexRepository.insertMany()` with more than about 2,100 values,** for example 700 rows with 3 columns. The batches are now smaller, and `insertMany()` sends several statements in one transaction.
+- **Knex on SQL Server: `bulkInsert()` failed for every table with a column of a type such as `xml` or `geography`,** also when the rows did not have it. Now it fails only when the rows do. An `inspector` that you wrote only to leave out such a column is no longer needed.
+- **Knex on SQL Server: `bulkInsert()` failed for a table name with a hyphen or a space, or a reserved word,** unless you wrote the brackets yourself. Such names still work. Both faults also concerned MikroORM with a `factory`.
 - **Knex on SQL Server: after a failed `BulkLoad` outside a transaction, the next query could hang.** The pool now replaces the connection. Knex logs one warning for it: `Connection Error: closed after a failed bulk insert`.
 - **Knex on SQL Server: when the source, the hook or the mapper failed during a `BulkLoad`,** the transaction stayed open with its locks. Now it is rolled back.
 - **SQL Server: a value that `BulkLoad` refuses** gives an error with the column and the reason. Before, the error could be a bare `AbortError`.

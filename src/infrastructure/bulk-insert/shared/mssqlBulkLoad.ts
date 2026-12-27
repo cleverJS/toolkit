@@ -4,7 +4,7 @@ import { peekAndReplayStream, unlessEmpty } from '../../../utils/helpers/streams
 import { IMssqlColumnDescriptor } from '../knex/mssql/MssqlSchemaInspector'
 import type { TediousDataType } from '../knex/mssql/sqlTypeMap'
 
-import { columnFinder } from './mssqlColumns'
+import { columnFinder, quotedUnlessQuoted } from './mssqlColumns'
 import { refusedFields } from './sameFields'
 import { TValueAsSent, valueToSend } from './sqlFragment'
 
@@ -114,7 +114,8 @@ export async function prepareBulkLoad<T>(args: IPrepareBulkLoadArgs<T>): Promise
     return undefined
   }
   const found = findColumns(await readSchema(), objectToDBmapping, strategy)
-  const columns = dropsGenerated ? found.filter(({ isIdentity, isComputed }) => !isIdentity && !isComputed) : found
+  const writable = dropsGenerated ? found.filter(({ isIdentity, isComputed }) => !isIdentity && !isComputed) : found
+  const columns = writable.map((column) => ({ ...column, type: column.type }))
   if (columns.length === 0) {
     throw new Error(
       `${strategy}: no insertable columns resolved for table "${table}". Verify that objectToDBmapping references existing, non-identity, non-computed columns.`
@@ -207,7 +208,7 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
       settle()
     }
 
-    const bulkLoad = connection.newBulkLoad(table, { ...bulkOptions, keepNulls: keepsNulls(bulkOptions) }, (error, rowCount) => {
+    const bulkLoad = connection.newBulkLoad(quotedUnlessQuoted(table), { ...bulkOptions, keepNulls: keepsNulls(bulkOptions) }, (error, rowCount) => {
       if (error) {
         const reason = error.cause instanceof ColumnError ? error.cause : namingTooShortColumn(error, columns)
         fail(reason)

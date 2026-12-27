@@ -50,8 +50,12 @@ export function columnFinder<T extends { name: string }>(columns: T[]): (name: s
 export function quotedMssqlName(table: string): string {
   return table
     .split('.')
-    .map((part) => `[${part.trim().replaceAll(']', ']]')}]`)
+    .map((part) => part.trim() && `[${part.trim().replaceAll(']', ']]')}]`)
     .join('.')
+}
+
+export function quotedUnlessQuoted(table: string): string {
+  return /["[]/.test(table) ? table : quotedMssqlName(table)
 }
 
 export function existingColumns(rows: IMssqlColumnRow[], table: string, inspector: string): IMssqlColumnRow[] {
@@ -66,7 +70,9 @@ export function existingColumns(rows: IMssqlColumnRow[], table: string, inspecto
 export function describeMssqlColumns(rows: IMssqlColumnRow[]): IMssqlColumnDescriptor[] {
   return rows.map((row) => ({
     name: row.name,
-    type: resolveTediousDataType(row.data_type),
+    get type() {
+      return resolveTediousDataType(row.data_type)
+    },
     options: optionsOfMssqlColumn(row),
     isIdentity: Boolean(row.is_identity),
     isComputed: Boolean(row.is_computed),

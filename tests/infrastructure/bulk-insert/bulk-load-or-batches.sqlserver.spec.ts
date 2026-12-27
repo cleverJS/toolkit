@@ -5,6 +5,7 @@ import { IdentityMapper } from '../../../src'
 import { KnexConnectionScope, KnexRepository } from '../../../src/knex'
 import {
   IMssqlBulkLoadOptions,
+  ITediousConnection,
   KyselyChunkedBulkInsertStrategy,
   KyselyMssqlSchemaInspector,
   MssqlBulkLoadBulkInsertStrategy,
@@ -14,6 +15,7 @@ import { isSqlServerConfigured, itemsStream, rejectionOf } from '../support/call
 import { IEveryMssqlType, oddSql, openEveryMssqlType, tableSql } from '../support/everyMssqlType'
 import { sourceOf, TRow } from '../support/everyType'
 import { kyselyOf, registry } from '../support/streamTargets'
+import { openTediousConnection } from '../support/tediousConnection'
 
 const texts = (...list: string[]): TRow[] => list.map((txt) => ({ txt }))
 const numbered = (count: number): TRow[] => Array.from({ length: count }, (_, num) => ({ txt: 'row', num }))
@@ -62,6 +64,16 @@ describe.skipIf(!isSqlServerConfigured())('how bulkInsert() of a MikroRepository
 
     expect(await library.db('mt odd').pluck('my order').orderBy('id')).toEqual(['a', 'b'])
     expect(sentWith(library)).toEqual(['BulkLoad'])
+  })
+
+  it('into a table whose name needs brackets on a connection of a factory', async () => {
+    await library.db.raw(`drop table if exists [mt odd]; ${oddSql}`)
+    const factory = { acquire: openTediousConnection, release: (connection: ITediousConnection) => connection.close?.() }
+
+    await library.odd(new MssqlBulkLoadBulkInsertStrategy({ factory })).bulkInsert(sourceOf([{ lower: 'a' }, { lower: 'b' }]))
+
+    expect(await library.db('mt odd').pluck('my order').orderBy('id')).toEqual(['a', 'b'])
+    expect(sentWith(library)).toEqual([])
   })
 
   it('in a transaction with BulkLoad on its connection: the transaction sees the rows, its rollback takes them back, its commit saves them', async () => {

@@ -1,3 +1,4 @@
+import type { Knex } from 'knex'
 import { PassThrough } from 'stream'
 import { TYPES } from 'tedious'
 import { describe, expect, it, vi } from 'vitest'
@@ -351,6 +352,28 @@ describe('MssqlBulkInsertStrategy (unit)', () => {
       expect(connection.close).toHaveBeenCalled()
     })
 
+    it('refuses a column of an unsupported type before it takes a connection', async () => {
+      const unsupported = new Error('Unsupported type')
+      const column = {
+        name: 'doc',
+        get type(): never {
+          throw unsupported
+        },
+        options: {},
+        isIdentity: false,
+        isComputed: false,
+      }
+      const acquireConnection = vi.fn()
+      const knex = { client: { acquireConnection } } as unknown as Knex
+      const strategy = new MssqlBulkInsertStrategy({ inspector: buildInspector([column]) })
+
+      await expect(strategy.execute(knex, jsonToStream([{ doc: '<a/>' }]), { table: 'users', objectToDBmapping: { doc: 'doc' } })).rejects.toBe(
+        unsupported
+      )
+
+      expect(acquireConnection).not.toHaveBeenCalled()
+    })
+
     it('rejects when the connection is not in LoggedIn state', async () => {
       const schema: IMssqlColumnDescriptor[] = [
         { name: 'name', type: TYPES.NVarChar, options: { length: 255, nullable: false }, isIdentity: false, isComputed: false },
@@ -455,7 +478,7 @@ describe('MssqlBulkInsertStrategy (unit)', () => {
       await strategy.execute(knex, jsonToStream([{ name: 'a' }]), { table: 'users', objectToDBmapping: { name: 'name' } })
 
       expect(connection.newBulkLoad).toHaveBeenCalledWith(
-        'users',
+        '[users]',
         { checkConstraints: true, fireTriggers: true, keepNulls: true, lockTable: true },
         expect.any(Function)
       )
