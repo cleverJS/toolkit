@@ -17,9 +17,17 @@ import { Readable, Writable } from 'node:stream'
 import { Client, Pool, PoolClient } from 'pg'
 import type { Connection } from 'tedious'
 
-import { IBulkInsertStrategy, IConnectionScope, IdentityMapper, IRepository, ITransactionLock, TransactionOptions } from '../../../src'
-import { KnexConnectionScope, KnexRepository } from '../../../src/knex'
-import { MikroConnectionScope, MikroRepository } from '../../../src/mikro'
+import {
+  IBulkInsertStrategy,
+  IConnectionScope,
+  IdentityMapper,
+  IRepository,
+  IRepositoryHooks,
+  ITransactionLock,
+  TransactionOptions,
+} from '../../../src'
+import { FallbackBulkInsertStrategy, KnexConnectionScope, KnexRepository } from '../../../src/knex'
+import { allowBulkLoad, IMikroBulkInsertStrategy, KyselyChunkedBulkInsertStrategy, MikroConnectionScope, MikroRepository } from '../../../src/mikro'
 
 import { caught, isSqlServerConfigured, settledWithin } from './calls'
 import { connectionConfig, TDatabase } from './knexLedger'
@@ -43,6 +51,7 @@ export interface IRow {
 export interface INote {
   id: number
   text: string
+  extra?: string | null
 }
 
 export type TRows = Readable & AsyncIterable<IRow>
@@ -68,13 +77,17 @@ export interface IStreamScope extends IConnectionScope, ITransactionLock {
   transaction<T>(fn: () => Promise<T>, options?: TransactionOptions): Promise<T>
 }
 
+export interface INotes extends IRepository<INote, 'id'> {
+  bulkInsert(rows: Readable & AsyncIterable<INote>, options?: { idleMs?: number }): Promise<number>
+}
+
 export interface IStreamTarget {
   library: TLibrary
   database: TDatabase
   program: string
   scope: IStreamScope
   repositories: Record<'ss_rows' | 'ss_failing', IRepository<IRow, 'id'>>
-  notes: IRepository<INote, 'id'>
+  notes: INotes
   connections: EventEmitter[]
   select: (read?: IRead) => unknown
   selectSlow: () => unknown
@@ -87,6 +100,7 @@ export interface ITargetOptions {
   poolSize?: number
   driver?: Record<string, unknown>
   knex?: Partial<Knex.Config>
+  acquireTimeoutMillis?: number
 }
 
 export const targets: TTarget[] = [
@@ -133,6 +147,7 @@ class FailingEntity extends BaseEntity {
 class NoteEntity extends BaseEntity {
   declare public id: number
   declare public text: string
+  declare public extra?: string | null
 }
 
 const schemas = [
@@ -149,7 +164,11 @@ const schemas = [
   new EntitySchema<NoteEntity>({
     class: NoteEntity,
     tableName: 'ss_notes',
-    properties: { id: { type: 'integer', primary: true, autoincrement: true }, text: { type: 'string', length: 60, unique: true } },
+    properties: {
+      id: { type: 'integer', primary: true, autoincrement: true },
+      text: { type: 'string', length: 60, unique: true },
+      extra: { type: 'string', length: 20, nullable: true },
+    },
   }),
 ]
 
@@ -202,7 +221,11 @@ function overKnex(database: TDatabase, program: string, { poolSize, driver, knex
     program,
     scope: scope,
     repositories: { ss_rows: repository('ss_rows'), ss_failing: repository('ss_failing') },
-    notes: repository('ss_notes'),
+    notes: new KnexRepository<INote, INote, 'id'>(scope, new IdentityMapper<INote>(), {
+      table: 'ss_notes',
+      primary: ['id'],
+      conditionRegistry: registry(),
+    }),
     connections,
     select: ({ from = 'ss_rows', first = 1, last = ROWS } = {}) =>
       scope.getConnection()(from).select('*').where('id', '>=', first).where('id', '<=', last).orderBy('id'),
@@ -222,16 +245,29 @@ function overKnex(database: TDatabase, program: string, { poolSize, driver, knex
 export function knexNotes(
   { scope }: IStreamTarget,
   table = 'ss_notes',
-  bulkInsertStrategy?: IBulkInsertStrategy<Knex>
+  bulkInsertStrategy?: IBulkInsertStrategy<Knex>,
+  hooks?: IRepositoryHooks<INote>
 ): KnexRepository<INote, INote, 'id'> {
-  const config = { table, primary: ['id'], conditionRegistry: registry(), bulkInsertStrategy }
+  const config = { table, primary: ['id'], conditionRegistry: registry(), bulkInsertStrategy, hooks }
   return new KnexRepository<INote, INote, 'id'>(scope as IConnectionScope<Knex>, new IdentityMapper<INote>(), config)
 }
 
+export function notesInBatches(target: IStreamTarget, batchSize = 100): INotes {
+  return target.library === 'Knex'
+    ? knexNotes(target, 'ss_notes', new FallbackBulkInsertStrategy(batchSize))
+    : mikroNotes(target, new KyselyChunkedBulkInsertStrategy(batchSize))
+}
+
+export function mikroNotes({ scope }: IStreamTarget, bulkInsertStrategy?: IMikroBulkInsertStrategy, hooks?: IRepositoryHooks<INote>): INotes {
+  const config = { entityClass: NoteEntity, conditionRegistry: registry(), bulkInsertStrategy, hooks }
+  return new MikroRepository<BaseEntity, INote, 'id'>(scope as unknown as MikroConnectionScope, new IdentityMapper<INote>() as never, config)
+}
+
 function initOrm(database: TDatabase, program: string, connections: EventEmitter[], options: ITargetOptions): Promise<MikroORM> {
-  const { poolSize = 1, driver = {} } = options
+  const { poolSize = 1, driver = {}, acquireTimeoutMillis } = options
   const { database: dbName, ...login } = loginOf(database)
-  const common = { entities: schemas, ...login, dbName, pool: { min: 0, max: poolSize }, allowGlobalContext: true, logger: () => undefined }
+  const pool = { min: 0, max: poolSize, ...(acquireTimeoutMillis && { acquireTimeoutMillis }) }
+  const common = { entities: schemas, ...login, dbName, pool, allowGlobalContext: true, logger: () => undefined }
   if (database === 'postgresql') {
     return PostgreSqlMikroORM.init({
       ...common,
@@ -247,7 +283,7 @@ function initOrm(database: TDatabase, program: string, connections: EventEmitter
     driverOptions: { options: { appName: program, trustServerCertificate: true, ...driver } },
     onCreateConnection: (connection) => {
       connections.push(connection as EventEmitter)
-      return Promise.resolve()
+      return allowBulkLoad(connection)
     },
   })
 }
@@ -271,7 +307,10 @@ async function overMikro(database: TDatabase, program: string, options: ITargetO
     program,
     scope: scope as unknown as IStreamScope,
     repositories: { ss_rows: repository(RowEntity), ss_failing: repository(FailingEntity) },
-    notes: repository(NoteEntity),
+    notes: new MikroRepository<BaseEntity, INote, 'id'>(scope, new IdentityMapper<INote>() as never, {
+      entityClass: NoteEntity,
+      conditionRegistry: registry(),
+    }),
     connections,
     select: ({ from = 'ss_rows', first = 1, last = ROWS } = {}) =>
       kyselyOf(scope).selectFrom(from).selectAll().where('id', '>=', first).where('id', '<=', last).orderBy('id'),
@@ -365,7 +404,9 @@ export async function createStreamTables(server: IServer, database: TDatabase): 
   await dropStreamTables(server)
   await server.firstColumn('create table ss_rows (id int primary key, filler varchar(100) not null)')
   await server.firstColumn(fillRows[database])
-  await server.firstColumn(`create table ss_notes (id ${noteId[database]} primary key, text varchar(60) not null unique)`)
+  await server.firstColumn(
+    `create table ss_notes (id ${noteId[database]} primary key, text varchar(60) not null unique, extra varchar(20) default 'left out')`
+  )
   await server.firstColumn(`create view ss_failing as select id, 1 / (id - ${FAILING_ROW}) as x from ss_rows`)
   await server.firstColumn(slowFunction[database])
   if (database === 'postgresql') {

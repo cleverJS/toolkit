@@ -1,9 +1,9 @@
 import type { Knex } from 'knex'
 import { PassThrough } from 'stream'
 
-import { peekAndReplayStream } from '../../../utils/helpers/streams'
 import { IBulkInsertOptions, IBulkInsertStrategy } from '../IBulkInsertStrategy'
-import { IMssqlBulkLoadFlags, ITediousConnection, normaliseTableKey, runBulkLoad, selectColumnsForBulkLoad } from '../shared/mssqlBulkLoad'
+import { assertConnectionUsable, IMssqlBulkLoadFlags, ITediousConnection, normaliseTableKey, prepareBulkLoad } from '../shared/mssqlBulkLoad'
+import { TableCache } from '../shared/TableCache'
 
 import { IMssqlColumnDescriptor, IMssqlSchemaInspector, MssqlSchemaInspector } from './mssql/MssqlSchemaInspector'
 
@@ -85,40 +85,28 @@ export interface IMssqlBulkInsertStrategyOptions {
  * closes it, when the server does not answer after a failed load.
  */
 export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
-  private readonly schemaCache = new Map<string, IMssqlColumnDescriptor[]>()
-  private readonly cacheSchema: boolean
+  readonly #schemas: TableCache<IMssqlColumnDescriptor[]>
 
   public constructor(private readonly options: IMssqlBulkInsertStrategyOptions = {}) {
-    this.cacheSchema = options.cacheSchema ?? true
+    this.#schemas = new TableCache(options.cacheSchema)
   }
 
   public async execute<T>(knex: Knex, stream: PassThrough & AsyncIterable<T>, opts: IBulkInsertOptions): Promise<number> {
     const { table, objectToDBmapping } = opts
-
-    // tedious BulkLoad rejects an empty payload with "premature end-of-message"
-    // — peek the first row to short-circuit before acquiring a connection.
-    // This also keeps the strategy safe to call directly (outside of a
-    // repository that already does its own peek).
-    let replayStream: PassThrough & AsyncIterable<T>
-    try {
-      const result = await peekAndReplayStream<T>(stream)
-      replayStream = result.replayStream as PassThrough & AsyncIterable<T>
-    } catch (err) {
-      if (err instanceof Error && err.message === 'Stream is empty') {
-        return 0
-      }
-      throw err
+    const { timeout, bulkOptions, inspector = new MssqlSchemaInspector(knex) } = this.options
+    const load = await prepareBulkLoad({
+      strategy: STRATEGY_NAME,
+      table,
+      stream,
+      objectToDBmapping,
+      readSchema: () => this.#schemas.read(normaliseTableKey(table), () => inspector.inspect(table)),
+      dropsGenerated: true,
+      timeout,
+      bulkOptions,
+    })
+    if (!load) {
+      return 0
     }
-
-    const schema = await this.getSchema(knex, table)
-    const columnsToLoad = selectColumnsForBulkLoad(schema, objectToDBmapping, STRATEGY_NAME)
-
-    if (columnsToLoad.length === 0) {
-      throw new Error(
-        `${STRATEGY_NAME}: no insertable columns resolved for table "${table}". Check that objectToDBmapping references existing, non-identity, non-computed columns.`
-      )
-    }
-
     const client = knex.client as unknown as Knex.Client
     const connection = (await client.acquireConnection()) as ITediousConnection
 
@@ -131,16 +119,8 @@ export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
 
     let bulkLoadError: unknown = null
     try {
-      this.assertConnectionUsable(connection)
-      return await runBulkLoad({
-        connection,
-        table,
-        stream: replayStream,
-        columns: columnsToLoad,
-        objectToDBmapping,
-        timeout: this.options.timeout,
-        bulkOptions: this.options.bulkOptions,
-      })
+      assertConnectionUsable(connection, STRATEGY_NAME, 'knex client')
+      return await load(connection)
     } catch (err) {
       bulkLoadError = err
       throw err
@@ -150,39 +130,6 @@ export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
       }
       // No-op for a transaction client; returns a pooled connection to the pool.
       await client.releaseConnection(connection)
-    }
-  }
-
-  private async getSchema(knex: Knex, table: string): Promise<IMssqlColumnDescriptor[]> {
-    const cacheKey = normaliseTableKey(table)
-
-    if (this.cacheSchema) {
-      const cached = this.schemaCache.get(cacheKey)
-      if (cached) return cached
-    }
-
-    const inspector = this.options.inspector ?? new MssqlSchemaInspector(knex)
-    const schema = await inspector.inspect(table)
-
-    if (this.cacheSchema) {
-      this.schemaCache.set(cacheKey, schema)
-    }
-    return schema
-  }
-
-  /**
-   * Guards against the knex pool returning a non-MSSQL or half-initialised
-   * connection. The structural type cast in `execute()` would otherwise let
-   * a `pg.Client` slip through, blowing up only at the first `newBulkLoad`
-   * call — too late to release cleanly.
-   */
-  private assertConnectionUsable(connection: ITediousConnection): void {
-    if (typeof connection.newBulkLoad !== 'function' || typeof connection.execBulkLoad !== 'function') {
-      throw new Error(`${STRATEGY_NAME}: knex client did not return a tedious-compatible connection. Verify the knex dialect is 'mssql'.`)
-    }
-    const stateName = connection.state?.name
-    if (stateName && stateName !== 'LoggedIn') {
-      throw new Error(`${STRATEGY_NAME}: tedious connection is not in LoggedIn state (actual: ${stateName}). Investigate knex pool configuration.`)
     }
   }
 

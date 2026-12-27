@@ -1,22 +1,22 @@
 import type { Knex } from 'knex'
 import { pipeline, Readable, Transform } from 'node:stream'
+import type { PoolClient } from 'pg'
+import type { Connection, Request } from 'tedious'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { IRepository } from '../../../src'
-import { FallbackBulkInsertStrategy } from '../../../src/knex'
 import { caught, drain, gate, rejectionOf, settledWithin } from '../support/calls'
 import { allRefusedWith, AT_ONCE_MS, codeOf, codesOf, numberedNotes } from '../support/otherCalls'
 import {
   answerOf,
   ANSWERS,
   createStreamTables,
-  databases,
   dropStreamTables,
   INote,
+  INotes,
   IRow,
   IServer,
   IStreamTarget,
-  knexNotes,
+  notesInBatches,
   openServer,
   openTarget,
   savedNotes,
@@ -73,6 +73,31 @@ function holdConnectionUntil({ scope }: IStreamTarget, released: Promise<void>, 
   }
 }
 
+function holdCatalogReadUntil({ connections }: IStreamTarget, released: Promise<void>, onTaken: () => void): void {
+  const client = connections[0] as PoolClient
+  const send = client.query.bind(client) as (...args: unknown[]) => unknown
+  client.query = ((query: unknown, ...others: unknown[]) => {
+    if (typeof query !== 'string' || !query.includes('pg_attribute')) {
+      return send(query, ...others)
+    }
+    onTaken()
+    return released.then(() => send(query, ...others))
+  }) as typeof client.query
+}
+
+function holdColumnsReadUntil({ connections }: IStreamTarget, released: Promise<void>, onTaken: () => void): void {
+  const connection = connections[0] as Connection
+  const send = connection.execSql.bind(connection) as (request: Request) => void
+  connection.execSql = (request: Request) => {
+    if (!String(request.sqlTextOrProcedure).includes('sys.columns')) {
+      send(request)
+      return
+    }
+    onTaken()
+    void released.then(() => send(request))
+  }
+}
+
 function textsOf(rows: TText[]): string[] {
   return rows.map(({ text }) => text)
 }
@@ -91,7 +116,7 @@ function sourcePausingBefore(paused: number, rows: TText[]): { source: TNotes; r
   return { source: sourceOf(pausingBefore(paused, rows, pause)), reached: reached.opened, goOn: mayGoOn.open }
 }
 
-describe.each(databases)('other calls of a transaction from the call of bulkInsert() of a KnexRepository to its end, %s, pool of one', (database) => {
+describe.each(targets)('other calls of a transaction from the call of bulkInsert() to its end, %s on %s, pool of one', (library, database) => {
   let server: IServer
   let target: IStreamTarget
 
@@ -102,7 +127,7 @@ describe.each(databases)('other calls of a transaction from the call of bulkInse
 
   beforeEach(async () => {
     await server.firstColumn('delete from ss_notes')
-    target = await openTarget(['Knex', database])
+    target = await openTarget([library, database])
   })
 
   afterEach(async () => {
@@ -142,9 +167,9 @@ describe.each(databases)('other calls of a transaction from the call of bulkInse
     ['repository.stream()', () => drain(target.notes.stream({}))],
   ]
 
-  const strategies: [string, () => IRepository<INote, 'id'>][] = [
+  const strategies: [string, () => INotes][] = [
     ['the strategy of the database', () => target.notes],
-    ['FallbackBulkInsertStrategy', () => knexNotes(target, 'ss_notes', new FallbackBulkInsertStrategy(100))],
+    ['batches', () => notesInBatches(target)],
   ]
 
   describe.each(strategies)('%s', (strategy, repository) => {
@@ -201,7 +226,7 @@ describe.each(databases)('other calls of a transaction from the call of bulkInse
       await expectSaved(textsOf(numberedNotes('row', 300)))
     })
 
-    it.each([0, 1000])(
+    it.each([0, 1590])(
       'while row %i of 2000 is awaited, every other call is refused at once and sends nothing, all rows are saved, and the transaction commits',
       async (paused) => {
         const rows = numberedNotes('row', 2000)
@@ -241,7 +266,7 @@ describe.each(databases)('other calls of a transaction from the call of bulkInse
 
     it('a call made before it and not awaited: both are saved, or bulkInsert() fails and nothing is saved, 20 times in a row', async () => {
       const notes = repository()
-      const mayFail = strategy === 'the strategy of the database' && database === 'mssql'
+      const mayFail = strategy === 'the strategy of the database' && library === 'Knex' && database === 'mssql'
       const allowed = mayFail ? /^both saved$|not in LoggedIn state/ : /^both saved$/
       const saved: string[] = []
       const outcomes = new Set<string>()
@@ -344,25 +369,31 @@ describe.each(databases)('other calls of a transaction from the call of bulkInse
     expect(seen.isRead).toBe(false)
   })
 
-  it.runIf(database === 'postgresql').each(callbackEnds)(
-    'not awaited, and its COPY gets the connection only after the callback has %s: it is refused, and no row is saved',
-    async (_how, end) => {
+  const holds: [string, typeof holdConnectionUntil][] = [
+    ['has read what it needs to know about the table', database === 'mssql' ? holdColumnsReadUntil : holdCatalogReadUntil],
+    ...(library === 'Knex' ? [['gets the connection', holdConnectionUntil] as [string, typeof holdConnectionUntil]] : []),
+  ]
+  const lateLoads = callbackEnds.flatMap(([how, end]) => holds.map(([step, hold]) => [step, how, hold, end] as const))
+
+  it.runIf(database === 'postgresql' || library === 'MikroORM').each(lateLoads)(
+    'not awaited, and its COPY or BulkLoad %s only after the callback has %s: no row is saved outside the transaction',
+    async (_step, _how, hold, end) => {
       const taking = gate()
       const ended = gate()
-      const seen: { insert?: Promise<Error> } = {}
+      const seen: { insert?: Promise<void> } = {}
 
       await caught(
         inTransaction(async () => {
           await note('before')
-          holdConnectionUntil(target, ended.opened, taking.open)
-          seen.insert = rejectionOf(target.notes.bulkInsert(sourceOf(numberedNotes('row', 300))))
+          hold(target, ended.opened, taking.open)
+          seen.insert = caught(target.notes.bulkInsert(sourceOf(numberedNotes('row', 300))))
           await taking.opened
+          setTimeout(ended.open, 100)
           end()
         })
       )
-      ended.open()
 
-      expect((await seen.insert)?.message).toBe('This transaction has ended, so this call was not sent')
+      await seen.insert
       expect(await savedNotes(server)).not.toContain('row 0')
       expect(await answerOf(target, server)).toEqual(ANSWERS)
     }
@@ -397,23 +428,6 @@ describe.each(targets)('the examples of the README for reading and writing at th
       yield await Promise.resolve({ rowId })
     }
   }
-
-  it.runIf(library === 'MikroORM')('one lookup in the same transaction for each row works, because the inserts go in batches', async () => {
-    const { scope, repositories, notes } = target
-    async function* found(): AsyncGenerator<TText> {
-      for await (const { rowId } of idsUpTo(500)) {
-        const row = await repositories.ss_rows.findById(rowId)
-        yield { text: `row ${row?.id}` }
-      }
-    }
-
-    await settledWithin(
-      8000,
-      scope.transaction(() => notes.bulkInsert(sourceOf(found())))
-    )
-
-    expect(await savedNotes(server)).toHaveLength(500)
-  })
 
   it('a small lookup, read before the insert', async () => {
     const { scope, repositories, notes } = target

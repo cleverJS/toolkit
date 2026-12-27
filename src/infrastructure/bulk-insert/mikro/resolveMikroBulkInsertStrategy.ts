@@ -16,18 +16,10 @@ export interface IMikroBulkInsertResolverDeps {
    */
   dialect?: KyselyDialect
 
-  /**
-   * PostgreSQL: shared `pg.Pool` for streaming COPY. When provided AND the
-   * detected dialect is `postgres`, `PostgresCopyBulkInsertStrategy` is returned.
-   * Typically you pass the same pool to MikroORM via
-   * `driverOptions: new PostgresDialect({ pool })` and to this resolver.
-   */
+  /** PostgreSQL: `pg.Pool` for a COPY outside a transaction. Leave it out to use a connection of MikroORM. */
   pgPool?: IPgPoolLike
 
-  /**
-   * MSSQL: tedious connection factory for BulkLoad. When provided AND the
-   * detected dialect is `mssql`, `MssqlBulkLoadBulkInsertStrategy` is returned.
-   */
+  /** MSSQL: tedious connections of your own for a BulkLoad outside a transaction. Leave it out to use those of MikroORM. */
   mssqlFactory?: ITediousConnectionFactory
 
   /** Batch size for the fallback / chunked path (default 1000). */
@@ -36,29 +28,25 @@ export interface IMikroBulkInsertResolverDeps {
 
 /**
  * Picks an `IMikroBulkInsertStrategy` based on the Kysely dialect and which
- * driver-specific resources the caller provided.
+ * driver-specific resources the caller provided. `MikroRepository` calls it
+ * without any when no strategy is configured.
  *
  * Selection rules:
- *   - `postgres` + `pgPool` → `PostgresCopyBulkInsertStrategy` (streaming COPY)
- *   - `mssql` + `mssqlFactory` → `MssqlBulkLoadBulkInsertStrategy` (TDS BulkLoad)
+ *   - `postgres` → `PostgresCopyBulkInsertStrategy` (streaming COPY)
+ *   - `mssql` → `MssqlBulkLoadBulkInsertStrategy` (TDS BulkLoad)
  *   - anything else → `KyselyChunkedBulkInsertStrategy` (multi-row INSERT)
- *
- * Mirrors the role of the legacy knex-side `resolveBulkInsertStrategy(knex)`,
- * adapted for MikroRepository: the dialect comes from Kysely, and the
- * driver-specific resources come from the caller (since Kysely doesn't expose
- * its internal `pg.Pool` / tedious connections).
  */
 export function resolveMikroBulkInsertStrategy(deps: IMikroBulkInsertResolverDeps): IMikroBulkInsertStrategy {
   const dialect = deps.dialect ?? detectKyselyDialect(deps.kysely)
 
-  if (dialect === 'postgres' && deps.pgPool) {
+  if (dialect === 'postgres') {
     return new PostgresCopyBulkInsertStrategy({
       pool: deps.pgPool,
       fallbackBatchSize: deps.fallbackBatchSize,
     })
   }
 
-  if (dialect === 'mssql' && deps.mssqlFactory) {
+  if (dialect === 'mssql') {
     return new MssqlBulkLoadBulkInsertStrategy({
       factory: deps.mssqlFactory,
       fallbackBatchSize: deps.fallbackBatchSize,

@@ -77,15 +77,6 @@ interface ScopedProduct {
 
 function jsonToStream<T>(arr: T[]): PassThrough & AsyncIterable<T> {
   const stream = new PassThrough({ objectMode: true })
-
-  // Make it AsyncIterable
-  ;(stream as any)[Symbol.asyncIterator] = async function* () {
-    for (const item of arr) {
-      yield item
-    }
-  }
-
-  // Push data and close
   arr.forEach((item) => stream.write(item))
   stream.end()
 
@@ -125,9 +116,7 @@ describe('PostgreSQL Bulk Insert', () => {
     // Create the test table
     await orm.schema.create()
 
-    // Initialize repository with the COPY strategy resolved from the Kysely dialect.
-    // The resolver auto-picks PostgresCopyBulkInsertStrategy because the dialect is `postgres`
-    // and `pgPool` is provided. Falls back to KyselyChunkedBulkInsertStrategy otherwise.
+    // Initialize repository with the COPY strategy resolved from the Kysely dialect, with a pool of its own.
     scope = new MikroConnectionScope(em)
     const conditionAdapterRegistry = new ConditionAdapterRegistry()
     conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
@@ -208,7 +197,7 @@ describe('PostgreSQL Bulk Insert', () => {
       for (let i = 0; i < batchSize; i++) {
         products.push({
           name: `Product ${i}`,
-          price: Math.random() * 100,
+          price: i / 10,
           createdAt: new Date(),
           isActive: i % 2 === 0,
           description: `Description for product ${i}`,
@@ -369,16 +358,11 @@ describe('PostgreSQL Bulk Insert', () => {
     })
 
     it('should use the resolved PostgresCopyBulkInsertStrategy', () => {
-      // Sanity check that the resolver wired up the COPY strategy — not the chunked
-      // fallback — when given a pg.Pool against a postgres dialect.
       const resolved = resolveMikroBulkInsertStrategy({ kysely: em.getKysely(), pgPool })
       expect(resolved).toBeInstanceOf(PostgresCopyBulkInsertStrategy)
     })
 
-    it('should fall back to chunked INSERT inside a MikroORM transaction', async () => {
-      // COPY can't participate in a Kysely-managed transaction, so the strategy
-      // transparently switches to KyselyChunkedBulkInsertStrategy. The chunked path
-      // IS in the transaction, so commit/rollback semantics still apply.
+    it('should save the rows inside a MikroORM transaction, also when the strategy has a pool', async () => {
       await scope.transaction(async () => {
         const stream = jsonToStream<Product>([{ name: 'Tx product', price: 1, createdAt: new Date(), isActive: true }])
         const count = await repository.bulkInsert(stream)
@@ -389,7 +373,7 @@ describe('PostgreSQL Bulk Insert', () => {
       expect(total).toBe(1)
     })
 
-    it('should rollback bulkInsert inside a failing transaction (fallback path)', async () => {
+    it('should rollback bulkInsert inside a failing transaction, also when the strategy has a pool', async () => {
       await expect(
         scope.transaction(async () => {
           const stream = jsonToStream<Product>([{ name: 'Will be rolled back', price: 1, createdAt: new Date(), isActive: true }])

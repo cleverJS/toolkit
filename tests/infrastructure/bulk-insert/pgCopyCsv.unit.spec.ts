@@ -37,13 +37,13 @@ describe('pgCopyCsv identifier escaping', () => {
     // ("public.users"), so COPY targeted a relation literally named
     // "public.users" in the search_path instead of table users in schema public.
     it('renders a schema-qualified table as separate quoted identifiers', () => {
-      const sql = buildCopyFromStdinSql('public.users', { id: 'id', name: 'name' })
-      expect(sql).toBe('COPY "public"."users" ("id", "name") FROM STDIN WITH (FORMAT csv, DELIMITER E\'\\t\')')
+      const sql = buildCopyFromStdinSql('public.users', ['id', 'name'])
+      expect(sql).toBe('COPY "public"."users" ("id", "name") FROM STDIN WITH (FORMAT csv, DELIMITER E\'\\t\', DEFAULT \'d\')')
     })
 
     it('renders a bare table name unqualified', () => {
-      const sql = buildCopyFromStdinSql('users', { id: 'id' })
-      expect(sql).toBe('COPY "users" ("id") FROM STDIN WITH (FORMAT csv, DELIMITER E\'\\t\')')
+      const sql = buildCopyFromStdinSql('users', ['id'])
+      expect(sql).toBe('COPY "users" ("id") FROM STDIN WITH (FORMAT csv, DELIMITER E\'\\t\', DEFAULT \'d\')')
     })
   })
 })

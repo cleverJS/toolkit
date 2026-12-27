@@ -80,8 +80,9 @@ describe('MikroRepository: behaviour 4.0 documents for the migration notes', () 
       return after
     })
 
-    expect(held).toEqual(['t1.1', 't1.2', 'bulk', 'bulk'])
-    expect(await novelTitles(orm)).toEqual(['1:t1.1', '2:t1.2', '3:t2.1', '4:t2.2', '5:next'])
+    expect(held).toEqual(['t1.1', 't1.2', 'bulk'])
+    const titles = (await novelTitles(orm)).map((title) => title.split(':')[1])
+    expect(titles).toEqual(['t1.1', 't1.2', 't2.1', 't2.2', 'next'])
   })
 
   it('changed in 4.0: a change the caller made to a held writer is not saved by a write that links to it', async () => {

@@ -55,9 +55,21 @@ export function peekAndReplayStream<T>(originalStream: Readable): Promise<{ firs
   return peekAndReplayWithin<T>(originalStream)
 }
 
-export async function peekAndReplayWithin<T>(
+export async function unlessEmpty<T>(peeking: Promise<T>): Promise<T | undefined> {
+  try {
+    return await peeking
+  } catch (error) {
+    if (error instanceof Error && error.message === 'Stream is empty') {
+      return undefined
+    }
+    throw error
+  }
+}
+
+export async function peekAndReplayWithin<T, Row = T>(
   originalStream: Readable,
-  limit?: { idleMs: number; message: string }
+  limit?: { idleMs: number; message: string },
+  toChunk: (row: Row) => T = (row) => row as unknown as T
 ): Promise<{ first: T; replayStream: PassThrough }> {
   const outputStream = new PassThrough({ objectMode: true })
   let isHeldBack = false
@@ -96,9 +108,9 @@ export async function peekAndReplayWithin<T>(
     }
   })
 
-  let asyncIter: AsyncIterator<T>
+  let asyncIter: AsyncIterator<Row>
   try {
-    asyncIter = (originalStream[Symbol.asyncIterator] as () => AsyncIterator<T>)()
+    asyncIter = (originalStream[Symbol.asyncIterator] as () => AsyncIterator<Row>)()
   } catch (err) {
     cleanup(err as Error)
     throw new Error('Stream does not support async iteration')
@@ -108,14 +120,13 @@ export async function peekAndReplayWithin<T>(
     const failed = new Promise<never>((_resolve, reject) => outputStream.once('error', reject))
     const result = await Promise.race([asyncIter.next(), failed])
     idle?.refresh()
-    const firstChunk = result.value as T
-    const done = result.done
 
-    if (done) {
+    if (result.done) {
       outputStream.end()
       throw new Error('Stream is empty')
     }
 
+    const firstChunk = toChunk(result.value)
     if (!outputStream.write(firstChunk) && !outputStream.destroyed) {
       await drainedOrClosed(outputStream)
     }
@@ -127,11 +138,11 @@ export async function peekAndReplayWithin<T>(
         },
       }
 
-      for await (const chunk of iterable) {
+      for await (const row of iterable) {
         if (outputStream.destroyed) {
           return
         }
-        if (!outputStream.write(chunk) && !outputStream.destroyed) {
+        if (!outputStream.write(toChunk(row)) && !outputStream.destroyed) {
           isHeldBack = true
           await drainedOrClosed(outputStream)
           isHeldBack = false

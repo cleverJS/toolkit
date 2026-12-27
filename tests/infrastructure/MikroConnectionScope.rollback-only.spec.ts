@@ -187,14 +187,15 @@ function beyondSingleStatementsSuite(database: TDatabase): void {
     vi.restoreAllMocks()
   })
 
-  it('a bulkInsert whose input fails after its first batch was sent fails the transaction: none of its rows are committed', async () => {
+  it('a bulkInsert in batches whose input fails after its first batch was sent fails the transaction: none of its rows are committed', async () => {
     const input = new Error('input failed')
     const seen: { rejection?: Error; rows?: number } = {}
+    const inBatches = itemsThrough(ledger, new KyselyChunkedBulkInsertStrategy())
 
     const error = await rejectionOf(
       inTransaction(async () => {
         await ledger.items.insert({ code: 'o1' })
-        seen.rejection = await rejectionOf(ledger.items.bulkInsert(itemsStreamFailingAfter(1200, input)))
+        seen.rejection = await rejectionOf(inBatches.bulkInsert(itemsStreamFailingAfter(1200, input)))
         seen.rows = await rowsInTransaction(ledger)
       })
     )

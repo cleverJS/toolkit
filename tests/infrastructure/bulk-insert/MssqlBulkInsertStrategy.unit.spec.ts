@@ -212,10 +212,19 @@ describe('MssqlBulkInsertStrategy (unit)', () => {
       expect(rows[0].created_at).toBe(date)
     })
 
-    it('emits null for missing properties on a row', async () => {
+    const note: IMssqlColumnDescriptor = {
+      name: 'note',
+      type: TYPES.NVarChar,
+      options: { length: 255, nullable: true },
+      isIdentity: false,
+      isComputed: false,
+      hasDefault: false,
+    }
+
+    it('emits null for a property that a row does not have, when the column has no default', async () => {
       const schema: IMssqlColumnDescriptor[] = [
         { name: 'name', type: TYPES.NVarChar, options: { length: 255, nullable: false }, isIdentity: false, isComputed: false },
-        { name: 'note', type: TYPES.NVarChar, options: { length: 255, nullable: true }, isIdentity: false, isComputed: false },
+        note,
       ]
       const { knex, getRows } = createFakeKnexAndConnection()
       const strategy = new MssqlBulkInsertStrategy({ inspector: buildInspector(schema) })
@@ -228,12 +237,9 @@ describe('MssqlBulkInsertStrategy (unit)', () => {
       expect(rows[1]).toEqual({ name: 'Bob', note: 'has note' })
     })
 
-    it('coerces undefined to null', async () => {
-      const schema: IMssqlColumnDescriptor[] = [
-        { name: 'note', type: TYPES.NVarChar, options: { length: 255, nullable: true }, isIdentity: false, isComputed: false },
-      ]
+    it('coerces undefined to null, when the column has no default', async () => {
       const { knex, getRows } = createFakeKnexAndConnection()
-      const strategy = new MssqlBulkInsertStrategy({ inspector: buildInspector(schema) })
+      const strategy = new MssqlBulkInsertStrategy({ inspector: buildInspector([note]) })
 
       const stream = jsonToStream([{ note: undefined }])
       await strategy.execute(knex, stream, { table: 'users', objectToDBmapping: { note: 'note' } })

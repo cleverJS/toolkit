@@ -12,6 +12,7 @@ export {
   PostgresCopyBulkInsertStrategy,
   IPostgresCopyOptions,
   IPgPoolLike,
+  allowBulkLoad,
   MssqlBulkLoadBulkInsertStrategy,
   IMssqlBulkLoadOptions,
   ITediousConnection,

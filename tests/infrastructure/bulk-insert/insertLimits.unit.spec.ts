@@ -4,10 +4,10 @@ import { maxRowsPerInsert } from '../../../src/infrastructure/bulk-insert/shared
 
 describe('maxRowsPerInsert', () => {
   it.each([
-    ['mssql', 1, 1000],
-    ['mssql', 2, 1000],
-    ['mssql', 3, 699],
-    ['mssql', 1024, 2],
+    ['mssql', 1, 500],
+    ['mssql', 5, 100],
+    ['mssql', 30, 16],
+    ['mssql', 1024, 1],
     ['postgres', 70, 936],
     ['postgresql', 70, 936],
     ['cockroachdb', 70, 936],
@@ -28,6 +28,6 @@ describe('maxRowsPerInsert', () => {
   })
 
   it('is a positive number of rows when there are no columns', () => {
-    expect(maxRowsPerInsert('mssql', 0)).toBe(1000)
+    expect(maxRowsPerInsert('mssql', 0)).toBe(500)
   })
 })

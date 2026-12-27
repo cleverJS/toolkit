@@ -1,7 +1,12 @@
 import { PassThrough, pipeline, Transform } from 'stream'
 
+import { peekAndReplayStream, unlessEmpty } from '../../../utils/helpers/streams'
 import { IMssqlColumnDescriptor } from '../knex/mssql/MssqlSchemaInspector'
 import type { TediousDataType } from '../knex/mssql/sqlTypeMap'
+
+import { columnFinder } from './mssqlColumns'
+import { refusedFields } from './sameFields'
+import { assertNoSqlFragment } from './sqlFragment'
 
 /**
  * Shared core of the MSSQL BulkLoad strategies. `MssqlBulkInsertStrategy`
@@ -37,21 +42,58 @@ export interface IMssqlBulkLoadFlags {
   order?: Record<string, 'ASC' | 'DESC'>
 }
 
-export interface IRunBulkLoadArgs<T> {
-  connection: ITediousConnection
-  table: string
-  stream: PassThrough & AsyncIterable<T>
-  columns: IMssqlColumnDescriptor[]
-  objectToDBmapping: Record<string, string>
+export interface ILoadedColumn extends IMssqlColumnDescriptor {
+  /** Turns a value into what `type` takes. */
+  encode?: (value: unknown) => unknown
+}
+
+type TValueAsSent = (field: string, value: unknown) => unknown
+
+interface IBulkLoadOptions {
   /** BulkLoad request timeout in ms. `0` means no limit. Leave it out to use the connection's `requestTimeout`. */
   timeout?: number
   bulkOptions?: IMssqlBulkLoadFlags
+  valueAsSent?: TValueAsSent
+}
+
+export interface IRunBulkLoadArgs<T> extends IBulkLoadOptions {
+  connection: ITediousConnection
+  table: string
+  stream: PassThrough & AsyncIterable<T>
+  fields: ILoadedField[]
+}
+
+interface IPrepareBulkLoadArgs<T> extends IBulkLoadOptions {
+  /** Prefixes error messages so failures point at the strategy in use. */
+  strategy: string
+  table: string
+  stream: PassThrough & AsyncIterable<T>
+  objectToDBmapping: Record<string, string>
+  readSchema: () => ILoadedColumn[] | Promise<ILoadedColumn[]>
+  /** Leave the values for identity and computed columns out without an error. */
+  dropsGenerated: boolean
+}
+
+interface ILoadedField {
+  key: string
+  column: ILoadedColumn
+  mayHaveDefault: boolean
+  isLeftOut: boolean
+}
+
+interface IFieldsOfFirstRow extends IBulkLoadOptions {
+  first: unknown
+  columns: ILoadedColumn[]
+  objectToDBmapping: Record<string, string>
 }
 
 type TWritingType = TediousDataType & { writeValue?: (...args: unknown[]) => unknown }
 
 export const ABORT_ANSWER_MS = 15_000
 const INVALID_COLUMN_LENGTH = 4815
+const ROWS_PER_TURN = 250
+const TIME_TYPES = new Set(['DateTime2', 'DateTimeOffset', 'Time'])
+const FULL_TIME_SCALE = 7
 
 /**
  * Normalises a table name into a schema-cache key: strips brackets so
@@ -63,43 +105,54 @@ export function normaliseTableKey(table: string): string {
 }
 
 /**
- * Resolves each entry in `objectToDBmapping` against the discovered schema
- * with case-insensitive matching (MSSQL identifiers are case-insensitive
- * under default collation). Identity / computed columns are silently
- * dropped — caller's mappings routinely include the PK, and forcing them
- * to filter manually would be noisy.
- *
- * @param strategyName prefixes error messages so failures point at the strategy in use
+ * Everything of a BulkLoad that does not need its connection yet. Gives the
+ * function that runs it, or `undefined` for a stream without rows, because the
+ * server rejects an empty payload with "premature end-of-message".
  */
-export function selectColumnsForBulkLoad(
-  schema: IMssqlColumnDescriptor[],
-  objectToDBmapping: Record<string, string>,
-  strategyName: string
-): IMssqlColumnDescriptor[] {
-  const byLowerName = new Map(schema.map((c) => [c.name.toLowerCase(), c]))
-  const wantedDbColumns = new Set(Object.values(objectToDBmapping))
-
-  const missing: string[] = []
-  const seen = new Set<string>()
-  const result: IMssqlColumnDescriptor[] = []
-
-  for (const dbColumn of wantedDbColumns) {
-    const col = byLowerName.get(dbColumn.toLowerCase())
-    if (!col) {
-      missing.push(dbColumn)
-      continue
-    }
-    if (col.isIdentity || col.isComputed) continue
-    if (seen.has(col.name)) continue
-    seen.add(col.name)
-    result.push(col)
+export async function prepareBulkLoad<T>(args: IPrepareBulkLoadArgs<T>): Promise<((connection: ITediousConnection) => Promise<number>) | undefined> {
+  const { strategy, table, stream, objectToDBmapping, readSchema, dropsGenerated, ...options } = args
+  const peeked = await unlessEmpty(peekAndReplayStream<T>(stream))
+  if (!peeked) {
+    return undefined
   }
+  const found = findColumns(await readSchema(), objectToDBmapping, strategy)
+  const columns = dropsGenerated ? found.filter(({ isIdentity, isComputed }) => !isIdentity && !isComputed) : found
+  if (columns.length === 0) {
+    throw new Error(
+      `${strategy}: no insertable columns resolved for table "${table}". Verify that objectToDBmapping references existing, non-identity, non-computed columns.`
+    )
+  }
+  const fields = fieldsToLoad({ first: peeked.first, columns, objectToDBmapping, ...options })
+  const rows = peeked.replayStream as PassThrough & AsyncIterable<T>
+  return (connection) => runBulkLoad({ connection, table, stream: rows, fields, ...options })
+}
 
+/**
+ * Guards against a pool or a factory that gives a non-MSSQL or half-initialised
+ * connection, which would fail only at the first `newBulkLoad` call.
+ */
+export function assertConnectionUsable(connection: ITediousConnection, strategy: string, source: string): void {
+  if (typeof connection.newBulkLoad !== 'function' || typeof connection.execBulkLoad !== 'function') {
+    throw new Error(`${strategy}: ${source} did not return a tedious-compatible connection.`)
+  }
+  const stateName = connection.state?.name
+  if (stateName && stateName !== 'LoggedIn') {
+    throw new Error(`${strategy}: tedious connection is not in LoggedIn state (actual: ${stateName}).`)
+  }
+}
+
+/**
+ * Most databases compare names without case; between two columns that differ
+ * only in case the exact name decides.
+ */
+function findColumns(schema: ILoadedColumn[], objectToDBmapping: Record<string, string>, strategy: string): ILoadedColumn[] {
+  const find = columnFinder(schema)
+  const wanted = Object.values(objectToDBmapping)
+  const missing = wanted.filter((name) => !find(name))
   if (missing.length > 0) {
-    throw new Error(`${strategyName}: columns not found in table schema: ${missing.join(', ')}`)
+    throw new Error(`${strategy}: columns not found in table schema: ${missing.join(', ')}`)
   }
-
-  return result
+  return [...new Set(wanted.map((name) => find(name)).filter((column) => column !== undefined))]
 }
 
 /**
@@ -117,7 +170,8 @@ export function selectColumnsForBulkLoad(
  * throw rejects at once, because no callback follows it.
  */
 export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
-  const { connection, table, stream, columns, objectToDBmapping, timeout, bulkOptions } = args
+  const { connection, table, stream, fields, valueAsSent, timeout, bulkOptions } = args
+  const columns = [...new Set(fields.filter(({ isLeftOut }) => !isLeftOut).map(({ column }) => column))]
 
   return new Promise<number>((resolve, reject) => {
     let settled = false
@@ -128,7 +182,7 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
     stream.once('error', () => {
       inputFailed = true
     })
-    const rowStream = buildRowStream(stream, objectToDBmapping, columns)
+    const rowStream = buildRowStream(stream, fields, valueAsSent)
 
     const fail = (err: unknown): void => {
       if (failure) return
@@ -155,7 +209,7 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
       settle()
     }
 
-    const bulkLoad = connection.newBulkLoad(table, bulkOptions ?? {}, (error, rowCount) => {
+    const bulkLoad = connection.newBulkLoad(table, { ...bulkOptions, keepNulls: keepsNulls(bulkOptions) }, (error, rowCount) => {
       if (error) {
         const reason = error.cause instanceof ColumnError ? error.cause : namingTooShortColumn(error, columns)
         fail(reason)
@@ -171,7 +225,7 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
     }
 
     for (const col of columns) {
-      bulkLoad.addColumn(col.name, typeNamingColumn(col), col.options)
+      bulkLoad.addColumn(col.name, typeNamingColumn(col), optionsOf(col))
     }
 
     // Errors in the transform must surface as the bulk-insert rejection.
@@ -194,6 +248,49 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
 }
 
 class ColumnError extends Error {}
+
+function optionsOf({ type, options }: IMssqlColumnDescriptor): IMssqlColumnDescriptor['options'] {
+  return TIME_TYPES.has(type.name) ? { scale: FULL_TIME_SCALE, ...options } : options
+}
+
+function valueOf(row: unknown, key: string, valueAsSent?: TValueAsSent): unknown {
+  const given = Object.hasOwn(row as object, key) ? (row as Record<string, unknown>)[key] : undefined
+  assertNoSqlFragment(key, given)
+  return valueAsSent ? valueAsSent(key, given) : given
+}
+
+function keepsNulls(bulkOptions?: IMssqlBulkLoadFlags): boolean {
+  return bulkOptions?.keepNulls ?? true
+}
+
+function fieldsToLoad({ first, columns, objectToDBmapping, bulkOptions, valueAsSent }: IFieldsOfFirstRow): ILoadedField[] {
+  const find = columnFinder(columns)
+
+  const fields = Object.entries(objectToDBmapping).flatMap(([key, name]) => {
+    const column = find(name)
+    if (!column) {
+      return []
+    }
+    const mayHaveDefault = column.isIdentity || (keepsNulls(bulkOptions) && column.hasDefault !== false)
+    const isLeftOut = mayHaveDefault && valueOf(first, key, valueAsSent) === undefined
+    if (column.isIdentity && !isLeftOut) {
+      throw refusedFields(`BulkLoad cannot store a value for the identity column "${column.name}"`, 'Leave it out, or use insertMany().')
+    }
+    return [{ key, column, mayHaveDefault, isLeftOut }]
+  })
+  if (fields.every(({ isLeftOut }) => isLeftOut)) {
+    throw refusedFields('The first row of bulkInsert() has undefined in every field', 'BulkLoad needs a value or null in at least one.')
+  }
+  return fields
+}
+
+function unlikeFirstRow(row: number, { key, column, isLeftOut }: ILoadedField): Error {
+  const problem = isLeftOut
+    ? `a value for the field "${key}", but the first row has undefined`
+    : `undefined for the field "${key}", but the first row has a value`
+  const reason = column.hasDefault ? 'Its column has a default' : 'The schema inspector does not say whether its column has a default'
+  return refusedFields(`Row ${row} of bulkInsert() has ${problem}`, `${reason}, so give undefined in every row or in none.`)
+}
 
 function typeNamingColumn({ name, type, options }: IMssqlColumnDescriptor): TediousDataType {
   const { writeValue } = type as TWritingType
@@ -249,43 +346,39 @@ function columnError(column: string, reason: Error): Error {
  * name. Plain-object / array values are stringified — MSSQL has no native
  * JSON type, so callers store JSON in NVarChar columns and expect a string on
  * the wire. Binary payloads (Buffer / typed arrays) pass through unchanged
- * for VarBinary columns.
+ * for VarBinary columns. With `keepNulls` the server stores each null, so a
+ * column gets its default only when it is left out of the load, for all rows.
+ * Rows that are in memory already would keep the event loop busy to the last
+ * one, so it gets a turn every `ROWS_PER_TURN` rows.
  */
-function buildRowStream<T>(
-  stream: PassThrough & AsyncIterable<T>,
-  objectToDBmapping: Record<string, string>,
-  columns: IMssqlColumnDescriptor[]
-): Transform {
-  // Build a case-insensitive lookup from "wanted DB column" -> canonical
-  // descriptor so the row keys we emit match what BulkLoad expects.
-  const canonicalByLower = new Map(columns.map((c) => [c.name.toLowerCase(), c.name]))
-  const reverseMapping: Array<[string, string]> = []
-  for (const [objKey, dbCol] of Object.entries(objectToDBmapping)) {
-    const canonical = canonicalByLower.get(dbCol.toLowerCase())
-    if (canonical) {
-      reverseMapping.push([objKey, canonical])
-    }
-  }
+function buildRowStream<T>(stream: PassThrough & AsyncIterable<T>, fields: ILoadedField[], valueAsSent?: TValueAsSent): Transform {
+  let count = 0
 
   const transformer = new Transform({
     objectMode: true,
-    transform(chunk: Record<string, unknown>, _enc, callback) {
+    transform(chunk: T, _enc, callback) {
+      count += 1
+      const row: Record<string, unknown> = {}
       try {
-        const row: Record<string, unknown> = {}
-        for (const [objKey, dbCol] of reverseMapping) {
-          if (!Object.prototype.hasOwnProperty.call(chunk, objKey)) {
-            // eslint-disable-next-line security/detect-object-injection
-            row[dbCol] = null
-            continue
+        for (const field of fields) {
+          const { key, column, mayHaveDefault, isLeftOut } = field
+          const value = valueOf(chunk, key, valueAsSent)
+          if (mayHaveDefault && (value === undefined) !== isLeftOut) {
+            throw unlikeFirstRow(count, field)
           }
-          // eslint-disable-next-line security/detect-object-injection
-          const value = chunk[objKey]
-          // eslint-disable-next-line security/detect-object-injection
-          row[dbCol] = serialiseValue(value)
+          if (!isLeftOut) {
+            const serialised = serialiseValue(value)
+            row[column.name] = column.encode ? column.encode(serialised) : serialised
+          }
         }
-        callback(null, row)
       } catch (err) {
         callback(err as Error)
+        return
+      }
+      if (count % ROWS_PER_TURN === 0) {
+        setImmediate(callback, null, row)
+      } else {
+        callback(null, row)
       }
     },
   })

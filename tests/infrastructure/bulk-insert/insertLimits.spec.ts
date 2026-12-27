@@ -84,15 +84,15 @@ describe.skipIf(!isSqlServerConfigured()).each(strategies)('%s on SQL Server', (
 
   const twoColumns = (count: number): INewRow[] => numberedItems('r', count).map((row, qty) => ({ ...row, qty }))
 
-  it('the default batch of 1000 rows of two columns is sent as one statement', async () => {
+  it('puts at most 500 values into one statement, because each row takes longer in a larger one', async () => {
     expect(await target.bulkInsert(twoColumns(1000))).toBe(1000)
-    expect(target.sentInserts()).toBe(1)
+    expect(target.sentInserts()).toBe(4)
     expect(await target.codes()).toHaveLength(1000)
   })
 
-  it('a batchSize of 1500 rows is lowered to the 1000 rows one VALUES list takes', async () => {
+  it('a larger batchSize is lowered to that', async () => {
     expect(await target.bulkInsert(numberedItems('r', 1500), 1500)).toBe(1500)
-    expect(target.sentInserts()).toBe(2)
+    expect(target.sentInserts()).toBe(3)
     expect(await target.codes()).toHaveLength(1500)
   })
 

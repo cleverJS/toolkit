@@ -24,3 +24,11 @@ export function recordSqlServerSql(connection: Connection, texts: string[]): voi
     send(request)
   }
 }
+
+export function recordBulkLoads(connection: Connection, texts: string[]): void {
+  const load = connection.execBulkLoad.bind(connection) as (...args: unknown[]) => void
+  connection.execBulkLoad = (...args: unknown[]) => {
+    texts.push((args[0] as { getBulkInsertSql(): string }).getBulkInsertSql())
+    load(...args)
+  }
+}

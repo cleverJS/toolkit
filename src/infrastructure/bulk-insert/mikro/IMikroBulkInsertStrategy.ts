@@ -17,6 +17,11 @@ export interface IMikroBulkInsertContext {
   stream: PassThrough & AsyncIterable<Record<string, unknown>>
   /** Mapping from entity property name → DB column name. */
   objectToDBmapping: Record<string, string>
+  /**
+   * What the strategies of the toolkit send for a value of the stream: a `Date` as the text that `insert()` writes,
+   * JSON as text, no `null` for a generated key. A strategy of your own passes it on with the rest of the context.
+   */
+  valueAsSent?: (field: string, value: unknown) => unknown
 }
 
 export interface IMikroBulkInsertStrategy {

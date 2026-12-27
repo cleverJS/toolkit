@@ -1,6 +1,8 @@
 import type { Knex } from 'knex'
 
-import { resolveTediousDataType, TediousDataType } from './sqlTypeMap'
+import { describeMssqlColumns, existingColumns, IMssqlColumnRow, mssqlColumnsSql } from '../../shared/mssqlColumns'
+
+import type { TediousDataType } from './sqlTypeMap'
 
 /**
  * Mirrors tedious' (non-exported) `ColumnOptions` interface from
@@ -22,26 +24,12 @@ export interface IMssqlColumnDescriptor {
   options: ITediousColumnOptions
   isIdentity: boolean
   isComputed: boolean
+  hasDefault?: boolean
 }
 
 export interface IMssqlSchemaInspector {
   inspect(table: string): Promise<IMssqlColumnDescriptor[]>
 }
-
-interface ISysColumnRow {
-  name: string
-  data_type: string
-  is_nullable: number | boolean
-  is_identity: number | boolean
-  is_computed: number | boolean
-  max_length: number
-  precision: number
-  scale: number
-}
-
-const VARIABLE_LENGTH_TYPES = new Set(['char', 'nchar', 'varchar', 'nvarchar', 'binary', 'varbinary'])
-const WIDE_CHAR_TYPES = new Set(['nchar', 'nvarchar'])
-const DECIMAL_TYPES = new Set(['decimal', 'numeric'])
 
 /**
  * Discovers MSSQL column metadata at runtime from a single, schema-aware
@@ -68,78 +56,11 @@ export class MssqlSchemaInspector implements IMssqlSchemaInspector {
   public constructor(private readonly knex: Knex) {}
 
   public async inspect(table: string): Promise<IMssqlColumnDescriptor[]> {
-    const rows = await this.fetchColumns(table)
-
-    if (rows.length === 0) {
-      throw new Error(
-        `MssqlSchemaInspector: OBJECT_ID('${table}') resolved no columns — the table does not exist or the name is not resolvable. Use a schema-qualified name like "dbo.MyTable" or "[onboarding].[MyTable]".`
-      )
-    }
-
-    return rows.map((row) => ({
-      name: row.name,
-      type: resolveTediousDataType(row.data_type),
-      options: this.composeOptions(row),
-      isIdentity: Boolean(row.is_identity),
-      isComputed: Boolean(row.is_computed),
-    }))
-  }
-
-  private composeOptions(row: ISysColumnRow): ITediousColumnOptions {
-    const options: ITediousColumnOptions = { nullable: Boolean(row.is_nullable) }
-    const dataType = row.data_type.trim().toLowerCase()
-
-    if (VARIABLE_LENGTH_TYPES.has(dataType)) {
-      // sys.columns.max_length is in BYTES; -1 means MAX (→ Infinity for tedious).
-      // nchar/nvarchar store 2 bytes per char, so halve to recover the char length.
-      if (row.max_length === -1) {
-        options.length = Infinity
-      } else {
-        options.length = WIDE_CHAR_TYPES.has(dataType) ? row.max_length / 2 : row.max_length
-      }
-    }
-
-    if (DECIMAL_TYPES.has(dataType)) {
-      options.precision = Number(row.precision)
-      options.scale = Number(row.scale)
-    }
-
-    return options
-  }
-
-  private async fetchColumns(table: string): Promise<ISysColumnRow[]> {
-    // `OBJECT_ID(?)` resolves schema-qualified ("dbo.MyTable", "[onboarding].[T]")
-    // and bare names (against the caller's default schema), returning NULL for
-    // names it can't resolve — which yields zero rows and a loud error in
-    // `inspect`, rather than letting identity/computed columns slip into the
-    // BulkLoad payload. `TYPE_NAME(system_type_id)` yields the base type name
-    // even for alias types. `max_length`/`precision`/`scale` come straight from
-    // sys.columns so DECIMAL scale and (n)char/(n)varchar lengths are exact.
-    const sql = `
-      SELECT
-        c.name AS name,
-        TYPE_NAME(c.system_type_id) AS data_type,
-        c.is_nullable AS is_nullable,
-        c.is_identity AS is_identity,
-        c.is_computed AS is_computed,
-        c.max_length AS max_length,
-        c.precision AS [precision],
-        c.scale AS scale
-      FROM sys.columns c
-      WHERE c.object_id = OBJECT_ID(?)
-      ORDER BY c.column_id
-    `
-
-    const raw = await this.knex.raw<ISysColumnRow[] | { rows?: ISysColumnRow[] } | undefined>(sql, [table])
-
+    const raw = await this.knex.raw<IMssqlColumnRow[] | { rows?: IMssqlColumnRow[] } | undefined>(mssqlColumnsSql('?'), [table])
     // tedious/knex returns the recordset directly as an array; the `{ rows }`
     // branch keeps the inspector portable across knex versions / wrappers.
-    if (Array.isArray(raw)) {
-      return raw
-    }
-    if (raw && Array.isArray(raw.rows)) {
-      return (raw as { rows: ISysColumnRow[] }).rows
-    }
-    return []
+    const rows = Array.isArray(raw) ? raw : raw?.rows
+
+    return describeMssqlColumns(existingColumns(rows ?? [], table, 'MssqlSchemaInspector'))
   }
 }

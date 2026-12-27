@@ -8,7 +8,7 @@ import { firstRowOf } from '../support/calls'
 
 type TAnswer = Parameters<ITediousConnection['newBulkLoad']>[2]
 type TSource = IRunBulkLoadArgs<{ code: string }>['stream']
-type TColumn = IRunBulkLoadArgs<{ code: string }>['columns'][number]
+type TColumn = IRunBulkLoadArgs<{ code: string }>['fields'][number]['column']
 type TWriters = Record<'generateParameterData' | 'writeValue', () => Iterable<unknown>>
 
 class SilentConnection implements ITediousConnection {
@@ -41,12 +41,12 @@ describe('runBulkLoad() after a failure', () => {
 
   function load(timeout?: number, column: Partial<TColumn> = {}): { settled: Mock<(result: unknown) => void> } {
     const settled = vi.fn<(result: unknown) => void>()
+    const code = { name: 'code', type: TYPES.NVarChar, options: { length: 10, nullable: false }, isIdentity: false, isComputed: false, ...column }
     runBulkLoad<{ code: string }>({
       connection,
       table: 'items',
       stream: source,
-      columns: [{ name: 'code', type: TYPES.NVarChar, options: { length: 10, nullable: false }, isIdentity: false, isComputed: false, ...column }],
-      objectToDBmapping: { code: 'code' },
+      fields: [{ key: 'code', column: code, mayHaveDefault: false, isLeftOut: false }],
       timeout,
     }).then(settled, settled)
     return { settled }

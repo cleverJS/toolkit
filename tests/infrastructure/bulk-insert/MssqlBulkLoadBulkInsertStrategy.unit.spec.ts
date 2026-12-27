@@ -8,10 +8,11 @@ const inspector = {
   inspect: () => Promise.resolve([{ name: 'code', type: TYPES.NVarChar, options: {}, isIdentity: false, isComputed: false }]),
 }
 
-function oneRow(): IMikroBulkInsertContext {
+function oneRow(row: object = { code: 'a' }): IMikroBulkInsertContext {
   return {
+    kysely: {},
     table: 'items',
-    stream: itemsStream([{ code: 'a' }]),
+    stream: itemsStream([row]),
     objectToDBmapping: { code: 'code' },
     isInTransaction: false,
   } as unknown as IMikroBulkInsertContext
@@ -51,5 +52,15 @@ describe('MssqlBulkLoadBulkInsertStrategy with a connection it cannot use', () =
 
     expect(error.message).toContain('did not return a tedious-compatible connection')
     expect(release).toHaveBeenCalledTimes(1)
+  })
+
+  it('a first row without a value is refused before a connection is taken', async () => {
+    const acquire = vi.fn()
+    const strategy = new MssqlBulkLoadBulkInsertStrategy({ factory: { acquire, release: vi.fn() }, inspector })
+
+    const error = await rejectionOf(strategy.execute(oneRow({ code: undefined })))
+
+    expect(error.message).toContain('The first row of bulkInsert() has undefined in every field')
+    expect(acquire).not.toHaveBeenCalled()
   })
 })

@@ -1,19 +1,24 @@
+import { sql } from 'kysely'
+
 import { maxRowsPerInsert } from '../shared/insertLimits'
 
 import { detectKyselyDialect } from './detectKyselyDialect'
 import { IMikroBulkInsertContext, IMikroBulkInsertStrategy } from './IMikroBulkInsertStrategy'
 
+type TRow = Record<string, unknown>
+
 const DEFAULT_BATCH_SIZE = 1000
+const NULL_OF_ANY_TYPE = sql`null`
 
 /**
- * Default Mikro bulk insert strategy: chunked multi-row INSERT via Kysely.
+ * Mikro bulk insert in batches: one multi-row INSERT via Kysely for `batchSize`
+ * rows. It is the default where the toolkit has no faster way for the database.
  *
- * Participates in MikroORM transactions because Kysely is bound to the current
- * scope (transactional when inside `scope.transaction()`).
+ * Participates in MikroORM transactions, because the batches run on the
+ * connection of the current scope.
  *
  * Performance: O(rows / batchSize) round-trips; `batchSize` is lowered when the
- * columns would exceed what one statement of the database takes. Adequate for
- * tens of thousands of rows; use `PostgresCopyBulkInsertStrategy` for millions.
+ * columns would exceed what one statement of the database takes.
  */
 export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy {
   private readonly batchSize: number
@@ -25,13 +30,20 @@ export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy
     this.batchSize = batchSize
   }
 
-  public async execute(ctx: IMikroBulkInsertContext): Promise<number> {
-    const { kysely, table, stream, objectToDBmapping } = ctx
-    const objectKeys = Object.keys(objectToDBmapping)
-    const batchSize = Math.min(this.batchSize, maxRowsPerInsert(detectKyselyDialect(kysely), objectKeys.length))
+  public async execute({ kysely, table, stream, objectToDBmapping, valueAsSent }: IMikroBulkInsertContext): Promise<number> {
+    const fields = Object.entries(objectToDBmapping)
+    const batchSize = Math.min(this.batchSize, maxRowsPerInsert(detectKyselyDialect(kysely), fields.length))
+    const valueOf = (row: TRow, key: string): unknown => {
+      const value = valueAsSent ? valueAsSent(key, row[key]) : row[key]
+      return value === null ? NULL_OF_ANY_TYPE : value
+    }
+    const byColumn = (row: TRow): TRow => {
+      const given = fields.filter(([key]) => Object.hasOwn(row, key))
+      return Object.fromEntries(given.map(([key, column]) => [column, valueOf(row, key)]))
+    }
 
     let total = 0
-    let batch: Record<string, unknown>[] = []
+    let batch: TRow[] = []
 
     const flush = async (): Promise<void> => {
       if (batch.length === 0) return
@@ -40,17 +52,8 @@ export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy
       batch = []
     }
 
-    for await (const item of stream as AsyncIterable<Record<string, unknown>>) {
-      const row: Record<string, unknown> = {}
-      for (const key of objectKeys) {
-        // eslint-disable-next-line security/detect-object-injection
-        const dbCol = objectToDBmapping[key]
-        if (Object.prototype.hasOwnProperty.call(item, key)) {
-          // eslint-disable-next-line security/detect-object-injection
-          row[dbCol] = item[key]
-        }
-      }
-      batch.push(row)
+    for await (const row of stream) {
+      batch.push(byColumn(row))
 
       if (batch.length >= batchSize) {
         await flush()

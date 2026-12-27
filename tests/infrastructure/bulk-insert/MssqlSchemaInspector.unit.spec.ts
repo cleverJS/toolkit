@@ -1,3 +1,4 @@
+import type { Knex } from 'knex'
 import { TYPES } from 'tedious'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -62,7 +63,7 @@ function createFakeKnex(recordset: ISysColumnRow[]) {
   const table = vi.fn(() => ({ columnInfo }))
   const raw = vi.fn(async (_sql: string, _params?: unknown[]) => recordset)
 
-  const knex: any = { raw, table }
+  const knex = { raw, table } as unknown as Knex
   return { knex, raw, table, columnInfo }
 }
 
@@ -108,6 +109,7 @@ describe('MssqlSchemaInspector (unit)', () => {
         options: { nullable: false, precision: 18, scale: 2 },
         isIdentity: false,
         isComputed: false,
+        hasDefault: false,
       })
     })
 

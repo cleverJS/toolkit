@@ -28,6 +28,15 @@ export abstract class TransactionLevel {
     return stream.opened()
   }
 
+  public static async reportingFailure<T>(level: TransactionLevel | undefined, call: () => PromiseLike<T>): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      level?.fail(error)
+      throw error
+    }
+  }
+
   public refuseCommitIfFailed(): void {
     if (this.#failed) {
       throw TransactionRolledBackError.commitRefused(this.#firstError)

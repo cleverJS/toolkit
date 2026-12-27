@@ -9,6 +9,7 @@ const KNEX_SQLITE_LIMITS: IInsertLimits = { parameters: 999, rows: 500 }
 const DEFAULT_LIMITS: IInsertLimits = { parameters: 999 }
 
 export const MSSQL_LIMITS = { parameters: 2098, rows: 1000 }
+const FASTEST_ON_MSSQL: IInsertLimits = { parameters: 500 }
 
 const LIMITS_BY_DIALECT = new Map<string, IInsertLimits>([
   ['postgres', POSTGRES_LIMITS],
@@ -16,7 +17,7 @@ const LIMITS_BY_DIALECT = new Map<string, IInsertLimits>([
   ['cockroachdb', POSTGRES_LIMITS],
   ['redshift', POSTGRES_LIMITS],
   ['mysql', MYSQL_LIMITS],
-  ['mssql', MSSQL_LIMITS],
+  ['mssql', FASTEST_ON_MSSQL],
   ['sqlite3', KNEX_SQLITE_LIMITS],
 ])
 

@@ -1,7 +1,6 @@
 import { PassThrough, pipeline, Readable, Transform } from 'node:stream'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { FallbackBulkInsertStrategy, KnexRepository } from '../../../src/knex'
 import { writeRow } from '../../../src/streams'
 import { caught, gate, rejectionOf, settledWithin, sleep, watchTimers } from '../support/calls'
 import { TDatabase } from '../support/knexLedger'
@@ -10,15 +9,15 @@ import {
   answerOf,
   ANSWERS,
   createStreamTables,
-  databases,
   dropStreamTables,
   INote,
   IServer,
   IStreamTarget,
-  knexNotes,
+  notesInBatches,
   openServer,
   openTarget,
   savedNotes,
+  targets,
 } from '../support/streamTargets'
 
 const TEST_MS = 30_000
@@ -51,10 +50,9 @@ function flowing(rows: number, lookup: () => Promise<unknown>): TNotes {
   return pipeline(Readable.from(numberedNotes('row', rows)), transform, () => undefined)
 }
 
-describe.each(databases)('bulkInsert() of a KnexRepository whose source gives no more rows, %s, pool of one', (database) => {
+describe.each(targets)('bulkInsert() whose source gives no more rows, %s on %s, pool of one', (library, database) => {
   let server: IServer
   let target: IStreamTarget
-  let notes: KnexRepository<INote, INote, 'id'>
   let callsOfSource: Promise<unknown>[]
 
   beforeAll(async () => {
@@ -64,8 +62,7 @@ describe.each(databases)('bulkInsert() of a KnexRepository whose source gives no
 
   beforeEach(async () => {
     await server.firstColumn('delete from ss_notes')
-    target = await openTarget(['Knex', database])
-    notes = knexNotes(target)
+    target = await openTarget([library, database])
     callsOfSource = []
   })
 
@@ -87,7 +84,7 @@ describe.each(databases)('bulkInsert() of a KnexRepository whose source gives no
   }
 
   function insertFrom(source: TNotes): Promise<number> {
-    return notes.bulkInsert(source, { idleMs: IDLE_MS })
+    return target.notes.bulkInsert(source, { idleMs: IDLE_MS })
   }
 
   function bySource<T>(call: Promise<T>): Promise<T> {
@@ -131,21 +128,21 @@ describe.each(databases)('bulkInsert() of a KnexRepository whose source gives no
     return Promise.all([insertFrom(source as TNotes), bySource(producing)])
   }
 
-  const lockIsOneStatement = database === 'mssql'
+  const endsOrIsRefused = { code: expect.stringMatching(/^ERR_(STREAM_IDLE|BULK_INSERT_OPEN)$/) as string }
   const orders: [string, object, () => Promise<unknown>][] = [
     [
-      'a call of knex itself at each row',
+      'a raw query at each row',
       tookTooLong,
       () => insertFrom(Readable.from(rowsAfter(3000, (index) => bySource(target.execute(`insert into ss_notes (text) values ('raw ${index}')`))))),
     ],
     [
       'a transform that flows already, with scope.lock()',
-      lockIsOneStatement ? { code: 'ERR_BULK_INSERT_OPEN' } : tookTooLong,
+      database === 'mssql' ? { code: 'ERR_BULK_INSERT_OPEN' } : endsOrIsRefused,
       () => insertDuringLookup(() => target.scope.lock('row', { waitMs: 0 }), insertFrom),
     ],
     [
       'a transform that flows already, with a nested transaction',
-      tookTooLong,
+      library === 'MikroORM' && database === 'mssql' ? endsOrIsRefused : tookTooLong,
       () => insertDuringLookup(() => target.scope.transaction(() => target.notes.count()), insertFrom),
     ],
     [
@@ -204,44 +201,49 @@ describe.each(databases)('bulkInsert() of a KnexRepository whose source gives no
 
       expect(source.destroyed).toBe(true)
       expect(await savedNotes(server)).toEqual([])
+      await server.firstColumn('delete from ss_notes')
       await expectUsable()
     })
 
-    it('inside a transaction with FallbackBulkInsertStrategy: the same', async () => {
-      const batched = knexNotes(target, 'ss_notes', new FallbackBulkInsertStrategy(100))
-
-      const error = await rejectionOf(inTransaction(() => batched.bulkInsert(sourceOf(), { idleMs: IDLE_MS })))
+    it('inside a transaction in batches: the same', async () => {
+      const error = await rejectionOf(inTransaction(() => notesInBatches(target).bulkInsert(sourceOf(), { idleMs: IDLE_MS })))
 
       expect(error).toMatchObject(tookTooLong)
       await expectUsable()
     })
   })
 
-  it('outside a transaction, a pool that gives no connection in time: the source is destroyed, no timer is left, and the next transaction works', async () => {
-    await target.close()
-    target = await openTarget(['Knex', database], { knex: { acquireConnectionTimeout: 100 } })
-    notes = knexNotes(target)
-    const source = Readable.from(numberedNotes('row', 3000))
-    const timers = watchTimers(IDLE_MS)
-    const taken = gate()
-    const released = gate()
+  it.runIf(library === 'Knex' || database === 'mssql')(
+    'outside a transaction, a pool that gives no connection in time: the source is destroyed, no timer is left, and the next transaction works',
+    async () => {
+      await target.close()
+      target = await openTarget([library, database], { knex: { acquireConnectionTimeout: 100 }, acquireTimeoutMillis: 100 })
+      await insertFrom(Readable.from(numberedNotes('first', 1)))
+      await server.firstColumn('delete from ss_notes')
+      const warn = vi.spyOn(process, 'emitWarning')
+      const source = Readable.from(numberedNotes('row', 3000))
+      const timers = watchTimers(IDLE_MS)
+      const taken = gate()
+      const released = gate()
 
-    const holding = target.scope.transaction(async () => {
-      await target.notes.count()
-      taken.open()
-      await released.opened
-    })
-    await taken.opened
-    const error = await rejectionOf(settledWithin(AT_ONCE_MS, insertFrom(source)))
-    await new Promise(setImmediate)
-    const left = { ...timers(), isSourceDestroyed: source.destroyed }
-    released.open()
-    await holding
+      const holding = target.scope.transaction(async () => {
+        await target.notes.count()
+        taken.open()
+        await released.opened
+      })
+      await taken.opened
+      const error = await rejectionOf(settledWithin(AT_ONCE_MS, insertFrom(source)))
+      await new Promise(setImmediate)
+      const left = { ...timers(), isSourceDestroyed: source.destroyed }
+      released.open()
+      await holding
 
-    expect(error.message).toContain('Timeout acquiring a connection')
-    expect(left).toEqual({ made: 1, cleared: 1, isSourceDestroyed: true })
-    await expectUsable()
-  })
+      expect(error.message).toMatch(/^(Knex: Timeout acquiring a connection|operation timed out)/)
+      expect(warn).not.toHaveBeenCalled()
+      expect(left).toEqual({ made: 1, cleared: 1, isSourceDestroyed: true })
+      await expectUsable()
+    }
+  )
 
   it('a source that gives each row within the limit works, also when all rows together take several times the limit', async () => {
     const count = await settledWithin(10_000, insertFrom(Readable.from(rowsAfter(10, () => sleep(IDLE_MS / 2)))))

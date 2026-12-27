@@ -1,13 +1,13 @@
 import { AdapterType, Condition, ConditionAdapterRegistry, KnexConditionApplier } from '@cleverjs/condition-builder'
 import type { Knex } from 'knex'
-import { PassThrough, pipeline, Readable, Transform } from 'stream'
+import { Readable } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
-import { assertIdleMs, DEFAULT_IDLE_MS, destroyingOnFailure, peekAndReplayWithin } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
 import { IBulkInsertStrategy, resolveBulkInsertStrategy } from './bulk-insert'
+import { insertFrom } from './bulk-insert/shared/insertFrom'
 import { maxRowsPerInsert, MSSQL_LIMITS } from './bulk-insert/shared/insertLimits'
 import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { knexDialectOf } from './knexDialect'
@@ -246,48 +246,23 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     return KnexTransactionLevel.openStream(level, rows, (row) => this.mapper.toDomain(row as DBEntity), options)
   }
 
-  public async bulkInsert(stream: Readable & AsyncIterable<DomainEntity>, { idleMs = DEFAULT_IDLE_MS }: IRowStreamOptions = {}): Promise<number> {
-    const level = KnexTransactionLevel.of(this.knex)
-    const insert = (): Promise<number> => this.#insertRowsOf(stream, idleMs, level)
-    return destroyingOnFailure(stream, () => (level ? level.runBulkInsert(insert) : insert()))
-  }
+  public async bulkInsert(stream: Readable & AsyncIterable<DomainEntity>, options?: IRowStreamOptions): Promise<number> {
+    return insertFrom<DomainEntity, DBEntity>(
+      {
+        source: stream,
+        level: KnexTransactionLevel.of(this.knex),
+        toEntity: (row) => this.mapper.toEntity(this.config.hooks?.beforeInsert?.(row) ?? row),
+        prepare: (first, entities) => {
+          const objectToDBmapping = this.#buildFieldMapping(first)
 
-  async #insertRowsOf(stream: Readable & AsyncIterable<DomainEntity>, idleMs: number, level?: KnexTransactionLevel): Promise<number> {
-    assertIdleMs(idleMs)
-    const reason = 'A usual cause is a source that waits for the connection the insert holds'
-    const message = `The source of bulkInsert() gave no row for ${idleMs} ms, so the insert was stopped. ${reason}`
-    let first: DomainEntity
-    let replayStream: PassThrough
-
-    try {
-      const result = await peekAndReplayWithin<DomainEntity>(stream, { idleMs, message })
-      first = result.first
-      replayStream = result.replayStream
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Stream is empty') {
-        return 0
-      }
-      throw error
-    }
-
-    if (!first) {
-      return 0
-    }
-
-    return destroyingOnFailure(replayStream, async () => {
-      const sample = this.config.hooks?.beforeInsert?.(first) ?? first
-      const mapping = this.#buildFieldMapping(sample)
-      const entityStream = this.#createEntityStream(replayStream)
-
-      await level?.ready()
-      const strategy = this.config.bulkInsertStrategy ?? (this.#resolvedBulkInsertStrategy ??= resolveBulkInsertStrategy(this.knex))
-      return KnexRepository.#reportingFailure(level, () =>
-        strategy.execute(this.knex, entityStream, {
-          table: this.config.table,
-          objectToDBmapping: mapping,
-        })
-      )
-    })
+          return () => {
+            const strategy = this.config.bulkInsertStrategy ?? (this.#resolvedBulkInsertStrategy ??= resolveBulkInsertStrategy(this.knex))
+            return strategy.execute(this.knex, entities, { table: this.config.table, objectToDBmapping })
+          }
+        },
+      },
+      options
+    )
   }
 
   async #admitCall(): Promise<KnexTransactionLevel | undefined> {
@@ -297,11 +272,11 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
   }
 
   async #send<T>(query: PromiseLike<T>): Promise<T> {
-    return KnexRepository.#reportingFailure(await this.#admitCall(), () => query)
+    return KnexTransactionLevel.reportingFailure(await this.#admitCall(), () => query)
   }
 
   async #sendAfterWrite<T>(query: PromiseLike<T>): Promise<T> {
-    return KnexRepository.#reportingFailure(KnexTransactionLevel.of(this.knex), () => this.#send(query))
+    return KnexTransactionLevel.reportingFailure(KnexTransactionLevel.of(this.knex), () => this.#send(query))
   }
 
   #fitsOneStatement(insert: Knex.QueryBuilder, rows: number): boolean {
@@ -315,19 +290,10 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     const level = await this.#admitCall()
     const columns = new Set(entities.flatMap((entity) => Object.keys(entity)))
     const partSize = maxRowsPerInsert('mssql', columns.size)
-    return KnexRepository.#reportingFailure(level, () => {
+    return KnexTransactionLevel.reportingFailure(level, () => {
       const insert = this.knex.batchInsert(this.config.table, entities, partSize).returning('*')
       return level ? insert.transacting(this.knex as Knex.Transaction) : insert
     })
-  }
-
-  static async #reportingFailure<T>(level: KnexTransactionLevel | undefined, call: () => PromiseLike<T>): Promise<T> {
-    try {
-      return await call()
-    } catch (error) {
-      level?.fail(error)
-      throw error
-    }
   }
 
   #mapField(field: string): string {
@@ -449,8 +415,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     return client === 'mysql' || client === 'mysql2'
   }
 
-  #buildFieldMapping(item: DomainEntity): Record<string, string> {
-    const dbEntity = this.mapper.toEntity(item)
+  #buildFieldMapping(dbEntity: DBEntity): Record<string, string> {
     const mapping: Record<string, string> = {}
 
     for (const key of Object.keys(dbEntity as object)) {
@@ -460,28 +425,6 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     }
 
     return mapping
-  }
-
-  #createEntityStream(stream: PassThrough & AsyncIterable<DomainEntity>): PassThrough & AsyncIterable<DBEntity> {
-    const mapper = this.mapper
-    const hooks = this.config.hooks
-
-    const transform = new Transform({
-      objectMode: true,
-      transform(chunk: DomainEntity, _encoding, callback) {
-        try {
-          const processed = hooks?.beforeInsert?.(chunk) ?? chunk
-          const entity = mapper.toEntity(processed)
-          callback(null, entity)
-        } catch (error) {
-          callback(error as Error)
-        }
-      },
-    })
-
-    return pipeline(stream, transform, () => {
-      // Errors surface on the destroyed destination stream; nothing to do here.
-    }) as PassThrough & AsyncIterable<DBEntity>
   }
 }
 

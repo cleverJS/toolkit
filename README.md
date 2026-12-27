@@ -42,6 +42,8 @@ The `@mikro-orm/core` peer range is `^7.2.13`. Keep the driver package (`@mikro-
 
 The toolkit replaces internal methods of Knex and reads Kysely's results directly, so it admits only versions close to those it was tested with: `knex` 3.3, `kysely` 0.29 from 0.29.9, `tedious` 20. A peer warning about one of them means that this version was not tested.
 
+The toolkit supports PostgreSQL 17 and later, and is tested on PostgreSQL 18.
+
 Entities are recommended to be declared via the `defineEntity()` builder from `@mikro-orm/core` — it's the path MikroORM v7 recommends for new projects, needs no `reflect-metadata`, no tsconfig decorator flags, and is fully type-inferred. If you prefer decorators, install `@mikro-orm/decorators` separately and import from `/legacy` (TypeScript experimental, needs `reflect-metadata` + `metadataProvider: ReflectMetadataProvider`) or `/es` (stage-3 standard).
 
 > **MikroORM v6 users:** v7 replaces Knex with Kysely under the hood. `em.getKnex()` is gone — use `em.getKysely()`. `@mikro-orm/knex` no longer exists as a separate package. See [`MikroORM 7 release notes`](https://mikro-orm.io/blog/mikro-orm-7-released).
@@ -52,15 +54,33 @@ Entities are recommended to be declared via the `defineEntity()` builder from `@
 pnpm add pg pg-copy-streams
 ```
 
-The Mikro-side `PostgresCopyBulkInsertStrategy` takes a `pg.Pool` directly so the same pool can be shared with MikroORM via `driverOptions: new PostgresDialect({ pool })`.
+With these packages, `bulkInsert()` of both repositories uses `COPY` on PostgreSQL. You configure nothing. When one of them is missing, `KnexRepository.bulkInsert()` throws an error that names it. `MikroRepository.bulkInsert()` still works, but it inserts in batches, which is several times slower. It then prints one warning per process.
 
 **For SQL Server bulk insert (TDS BulkLoad):**
 
 ```bash
-pnpm add tedious    # v20; @mikro-orm/mssql brings it
+pnpm add tedious    # v20, for Knex; @mikro-orm/mssql brings its own
 ```
 
-The Mikro-side `MssqlBulkLoadBulkInsertStrategy` takes a caller-managed `ITediousConnectionFactory`; you control connection lifecycle (pool or per-call).
+`KnexRepository.bulkInsert()` then uses `BulkLoad`, and you configure nothing. With MikroORM, add one line to its configuration, so that the toolkit can run `BulkLoad` on the connections of MikroORM:
+
+```typescript
+import { allowBulkLoad } from '@cleverjs/toolkit/mikro'
+
+const orm = await MikroORM.init({
+  // ...
+  onCreateConnection: allowBulkLoad,
+})
+```
+
+Without this line, `MikroRepository.bulkInsert()` still works, but it inserts in batches, which is several times slower. It then prints one warning per process, also when `allowBulkLoad` comes from another installed copy of the toolkit than the repository. On another database the line does nothing, so one configuration can serve several. If your configuration has an `onCreateConnection` of its own, call ours inside it:
+
+```typescript
+onCreateConnection: async (connection) => {
+  await allowBulkLoad(connection)
+  // your own code
+}
+```
 
 **For utilities only (Cloner, Paginator, helpers):**
 
@@ -116,11 +136,14 @@ src/
 │       │   └── mssql/
 │       │       ├── MssqlSchemaInspector.ts
 │       │       └── sqlTypeMap.ts
+│       ├── shared/                         # used by both: the flow of bulkInsert(), COPY, BulkLoad, limits
 │       └── mikro/                          # Kysely-based (used by MikroRepository, v7+)
 │           ├── IMikroBulkInsertStrategy.ts
+│           ├── valueAsSentBy.ts            # a Date, JSON and a generated key as the driver gets them
 │           ├── KyselyChunkedBulkInsertStrategy.ts
 │           ├── PostgresCopyBulkInsertStrategy.ts
 │           ├── MssqlBulkLoadBulkInsertStrategy.ts
+│           ├── allowBulkLoad.ts            # lets BulkLoad run on the connections of MikroORM
 │           ├── KyselyMssqlSchemaInspector.ts
 │           ├── detectKyselyDialect.ts
 │           └── resolveMikroBulkInsertStrategy.ts
@@ -518,13 +541,13 @@ try {
 - `MikroRepository`, every method except `stream()` and `bulkInsert()`: a MikroORM `DriverException`, the class MikroORM gives every database error.
 - `KnexRepository`, every method except `stream()` and `bulkInsert()`: any error of a query the repository sent, including knex's own errors raised before the query is sent (for example `Undefined binding(s)`).
 - `stream()` of both repositories, and `scope.stream()`: any error of the query. Not an error of the mapper that turns rows into domain objects.
-- `bulkInsert()`, both repositories: any error once the rows are being sent. That includes an error of the input stream after its first row, an error of a hook or the mapper on a later row, and an error of the strategy itself. An error before anything is sent does not count: the input stream failing on its first row, or a hook or mapper error on the first row.
+- `bulkInsert()`, both repositories: any error once the rows are being sent. That includes an error of the input stream after its first row, a row with other fields than the first one, an error of a hook or the mapper on a later row, and an error of the strategy itself. An error before anything is sent does not count: the input stream failing on its first row, or a hook or mapper error on the first row.
 - `scope.lock()`: any error, the refusal of the lock and wrong arguments included.
 - Not the errors with which a repository method reports what it found, such as `Entity to update not found` from `updateOne()`: the database reported no error. So "update, else insert" keeps working inside a transaction.
 - Not mapper and hook errors outside `bulkInsert()`, and not an error your own code throws and catches inside the callback.
 - Not a call that the toolkit refuses with `ERR_STREAM_OPEN` or `ERR_BULK_INSERT_OPEN`, and not the `ERR_STREAM_IDLE` of a stream. So when the code catches such an error, for example with `Promise.allSettled`, the transaction commits without that call.
 
-The `cause` of a `TransactionRolledBackError` is the error object the failed call threw. With MikroORM it is a `DriverException` for most methods. For `stream()` and `bulkInsert()`, on both engines, and for every Knex method, it is the raw driver error, or the error of the input stream or the bulk-insert strategy. For `scope.lock()` it is a `LockNotGrantedError` when the lock was refused, and the raw driver error when the database failed for another reason. When SQL Server returns several errors for one statement, the `cause` is the first of them.
+The `cause` of a `TransactionRolledBackError` is the error object the failed call threw. With MikroORM it is a `DriverException` for most methods. For `stream()` and `bulkInsert()`, and for every Knex method, it is the raw driver error. When the input stream or the bulk-insert strategy failed, it is their error. For `scope.lock()` it is a `LockNotGrantedError` when the lock was refused, and the raw driver error when the database failed for another reason. When SQL Server returns several errors for one statement, the `cause` is the first of them.
 
 #### Survive an error: nest the step in its own `scope.transaction()`
 
@@ -550,7 +573,7 @@ If the nested callback catches a database error itself and returns, the nested `
 
 - **Raw queries.** A query sent through `scope.getConnection()` (the transaction's `EntityManager` or `Knex`), `em.execute()`, `em.getKysely()` or a repository's protected `getKysely()` does not make the transaction rollback-only, and it is sent even when the transaction already is. For that code, let the error propagate or rethrow it.
 - **Methods a service adds in a subclass** of `MikroRepository` or `KnexRepository`. Queries such a method sends itself are raw queries. Calls it makes to the inherited repository methods are covered.
-- **A transaction the toolkit did not open**: a custom `IConnectionScope` that runs its own transaction (with `em.transactional()`, `em.begin()` or `knex.transaction()`) instead of calling `MikroConnectionScope` or `KnexConnectionScope`, or `orm.em.transactional()` called directly around `MikroRepository` calls. The repository calls run in such a transaction, `bulkInsert()` included, but the repository finds no transaction of the toolkit there. So nothing becomes rollback-only, an open `stream()` does not end with the transaction, and there is no SQL Server check after a failed nested transaction. With MikroORM, the calls still get one fork each, but lazy loading on what a call returned does not work after such a transaction ends. `knex.transaction()` called directly is different: knex does not pass a transaction through the async context, so `KnexConnectionScope` returns the base `knex` and every `KnexRepository` call runs outside that transaction, as in 3.x. A scope that passes its transactions to `MikroConnectionScope.transaction()`, and whose `getConnection()` returns that scope's connection while inside one, gets everything this section describes.
+- **A transaction the toolkit did not open**: a custom `IConnectionScope` that runs its own transaction (with `em.transactional()`, `em.begin()` or `knex.transaction()`) instead of calling `MikroConnectionScope` or `KnexConnectionScope`, or `orm.em.transactional()` called directly around `MikroRepository` calls. The repository calls run in such a transaction, `bulkInsert()` included, but the repository finds no transaction of the toolkit there. So nothing becomes rollback-only, an open `stream()` does not end with the transaction, and there is no SQL Server check after a failed nested transaction. A call beside a `bulkInsert()` is not refused either: on PostgreSQL it waits for the end of the `COPY`, and a call made by the source of the insert waits until the idle limit ends it. With MikroORM, the calls still get one fork each, but lazy loading on what a call returned does not work after such a transaction ends. `knex.transaction()` called directly is different: knex does not pass a transaction through the async context, so `KnexConnectionScope` returns the base `knex` and every `KnexRepository` call runs outside that transaction, as in 3.x. A scope that passes its transactions to `MikroConnectionScope.transaction()`, and whose `getConnection()` returns that scope's connection while inside one, gets everything this section describes.
 
 #### Rules for code inside a transaction
 
@@ -595,9 +618,9 @@ On other databases than PostgreSQL and SQL Server, `repository.stream()` still u
 
 #### Read and write at the same time: choose the connection yourself
 
-A transaction has one connection, and it does one thing at a time. While a stream reads on it, nothing can be written there. While `bulkInsert()` of a `KnexRepository` loads rows on it, nothing can be read there. The load holds the connection until its last row (`COPY` on PostgreSQL, `BulkLoad` on SQL Server).
+A transaction has one connection, and it does one thing at a time. While a stream reads on it, nothing can be written there. While `bulkInsert()` loads rows on it, nothing can be read there. The load holds the connection until its last row (`COPY` on PostgreSQL, `BulkLoad` on SQL Server).
 
-So with Knex, every other call of the transaction is refused with the code `ERR_BULK_INSERT_OPEN` while a `bulkInsert()` runs, from its call until it has ended (since 4.1). This includes every repository call, lock, stream and nested transaction that its source asks for, also before the first row. If you catch the error of a parallel call, the transaction goes on and commits without that call. Without the error, the insert would wait for a row and the row for the connection, with all locks held: on PostgreSQL for ever, on SQL Server until the request timeout. An error at the first run is easier to find than a service that hangs. This is the usual way to meet it:
+So every other call of the transaction is refused with the code `ERR_BULK_INSERT_OPEN` while a `bulkInsert()` runs, from its call until it has ended (since 4.1). This holds for both repositories on every database, also where the rows go in batches. So code that works on one database works on the others. The rule includes every repository call, lock, stream and nested transaction that its source asks for, also before the first row. If you catch the error of a parallel call, the transaction goes on and commits without that call. Without the error, the insert would wait for a row and the row for the connection, with all locks held: on PostgreSQL for ever, on SQL Server until the request timeout. An error at the first run is easier to find than a service that hangs. This is the usual way to meet it:
 
 ```typescript
 // Wrong: the source asks the same transaction for each row, and the insert is waiting for that row
@@ -610,15 +633,13 @@ async function* prices() {
 await scope.transaction(() => priceRepo.bulkInsert(Readable.from(prices())))
 ```
 
-With `MikroRepository` this code works, because its inserts in a transaction go in batches and leave the connection free between them. It is still one query for each row, so it is slow.
-
 **Make the source inside the call of `bulkInsert()`, and let it ask the database for nothing.** The toolkit cannot refuse everything: a raw query through `scope.getConnection()`, a transform that was already reading before the call, or a source that belongs to an outer or a nested transaction can still make the insert and its source wait for each other. That ends with the limit below.
 
-**With Knex, the insert fails when the source gives no row for 5 minutes**, with the code `ERR_STREAM_IDLE`. The wait for the first row counts too. Time in which the database is slow does not. Set another limit with `KnexRepository.bulkInsert(rows, { idleMs })`, for example when the source waits for a slow service. `IRepository` does not have this option. `MikroRepository.bulkInsert()` has no such limit: a source that stops keeps the transaction open, so give the source a timeout of its own.
+**The insert fails when the source gives no row for 5 minutes**, with the code `ERR_STREAM_IDLE`. The wait for the first row counts too. Time in which the database is slow does not. Set another limit with `bulkInsert(rows, { idleMs })`, for example when the source waits for a slow service. Both repositories take this option, `IRepository` does not have it. Outside a transaction, `COPY` and `BulkLoad` also hold one connection to the last row. It comes from the pool, so a source that asks the same pool for something needs a second one.
 
-**On SQL Server the driver usually ends the load earlier.** Its request timeout, 15 seconds by default with Knex, counts the whole load after the first row, also the time in which the source rests. The error then has the code `ETIMEOUT`. For a slow source, set the timeout of the strategy too: `bulkInsertStrategy: new MssqlBulkInsertStrategy({ timeout: 0 })` in the configuration of the repository. `idleMs` still ends a source that has stopped. But a load that waits for a lock of another session then has no limit.
+**On SQL Server the driver usually ends the load earlier.** Its request timeout counts the whole load after the first row, also the time in which the source rests. It is 15 seconds by default with Knex, and 60 seconds with MikroORM. The error then has the code `ETIMEOUT`. For a slow source or a long load, set the timeout of the strategy too: `bulkInsertStrategy: new MssqlBulkInsertStrategy({ timeout: 0 })` in the configuration of the repository, or `new MssqlBulkLoadBulkInsertStrategy({ timeout: 0 })` with MikroORM. `idleMs` still ends a source that has stopped. But a load that waits for a lock of another session then has no limit.
 
-**In a transaction, let the error of a stopped insert leave the callback.** When you catch it, the transaction rolls back only if rows had already been sent. If not even the first row came, it can still commit, without the rows. Outside a transaction, a strategy that inserts in batches (`FallbackBulkInsertStrategy`) keeps the batches it has already sent.
+**In a transaction, let the error of a stopped insert leave the callback.** When you catch it, the transaction rolls back only if rows had already been sent. If not even the first row came, it can still commit, without the rows. Outside a transaction, a strategy that inserts in batches (`FallbackBulkInsertStrategy`, `KyselyChunkedBulkInsertStrategy`) keeps the batches it has already sent.
 
 A `stream()` of the toolkit used as the source has its own limit, for the time in which nobody takes a row. When the insert itself has to wait longer than that, for example for a lock, the stream ends it with `ERR_STREAM_IDLE`. Raise `idleMs` on the stream then.
 
@@ -652,7 +673,7 @@ try {
 ```
 
 - **The stream does not see what the transaction has written**, because nothing of it is committed yet. Stream only rows that the transaction does not change. On SQL Server, reading rows that it has changed can also wait for its locks, and the transaction waits for the stream.
-- **It takes two connections of the pool.** With a pool of one, or when all connections are taken, the second call waits for a connection until the pool gives up: 60 seconds by default with Knex (`KnexTimeoutError`), 30 seconds with MikroORM on SQL Server. MikroORM on PostgreSQL has no such limit by default. There the stream fails with `ERR_STREAM_IDLE` after its idle limit. The transaction saves nothing. A `bulkInsert(repository.stream())` outside a transaction needs two connections as well, and with MikroORM on PostgreSQL the batches that were already sent stay saved.
+- **It takes two connections of the pool.** With a pool of one, or when all connections are taken, the second call waits for a connection until the pool gives up: 60 seconds by default with Knex (`KnexTimeoutError`), 30 seconds with MikroORM on SQL Server. MikroORM on PostgreSQL has no such limit by default. There the stream fails with `ERR_STREAM_IDLE` after its idle limit. The transaction saves nothing. A `bulkInsert(repository.stream())` outside a transaction needs two connections as well.
 
 **Everything is in the database already: use one statement,** `INSERT … SELECT` or `UPDATE … FROM`. The rows then never travel to Node.js.
 
@@ -976,6 +997,32 @@ stream.end()
 const rowCount = await repository.bulkInsert(stream)
 ```
 
+**The rows are ready: the hook and the mapper prepare them, and `bulkInsert()` only writes them, fast.** It is a way to load many rows, not to save entities:
+
+- **It does not run `beforeCreate`, `onCreate`, defaults or custom types of MikroORM entities.** The `beforeInsert` hook of the repository runs for each row, in the context of the call, so it can read an `AsyncLocalStorage` store. Fields such as `createdBy` belong there.
+- **It fills one table.** For a relation, insert the parents first and give their keys: `{ user: 1, name: 'admin' }`. Do not give a related object, also not one that you have loaded: the insert fails, or, when the key is a text, can store the object as JSON in the key column.
+- **Give a field one type in all rows.** When a batch on SQL Server has the number `1` and the text `'007'` in one field, the server stores `7`.
+- **A field that no row has gets the default of the database.** So does `undefined`, and with MikroORM an autoincrement key with `null`. Any other `null` is stored as `NULL`.
+- **A `Date`, a `Buffer`, a `bigint`, an array and an object for a JSON column** are written in the form the database takes. `MikroRepository` stores a `Date` as `insert()` does. The exception is `FallbackBulkInsertStrategy` of Knex: it gives the values to Knex as they are, so turn an array for a JSON column into a text with `JSON.stringify()` yourself.
+
+What the database refuses is an error of the database, and it reaches you. Only for a text that is too long for its column, `BulkLoad` gives an error that names the column, and puts the error 4815 of the server on its `cause`.
+
+**All rows of one `bulkInsert()` must have the same fields** (since 4.1). The first row decides. A later row with a field too many or too few ends the insert with the code `ERR_BULK_INSERT_FIELDS`, and the message names the row and the field:
+
+```typescript
+await repository.bulkInsert(Readable.from([{ name: 'Ana', city: 'Bled' }, { name: 'Bor' }]))
+// Row 2 of bulkInsert() has no field "city", which the first row has.
+// Give every row the same fields, with null where there is no value.
+
+await repository.bulkInsert(Readable.from([{ name: 'Ana', city: 'Bled' }, { name: 'Bor', city: null }])) // saves both
+```
+
+- **The field counts, not its value.** `{ name: 'Bor', city: undefined }` has the field `city`. The order of the fields does not matter.
+- **The rows are compared after the `beforeInsert` hook and the mapper.** So a hook can give all rows the same fields. The message names a field as the mapper returns it. A mapper that returns nothing for a row ends the insert too.
+- **In one `bulkInsert()` some rows can have `undefined` and others a value.** `BulkLoad` cannot do that: it loads a column for all rows or for none. So for a column with a default it takes `undefined` in every row, and refuses a mix. If you want it to write the default for `null` and `undefined`, set `bulkOptions: { keepNulls: false }` in the options of the strategy. On SQLite with `useNullAsDefault`, `undefined` is stored as `NULL`, as with `insert()`.
+- **A schema `inspector` of your own** for `BulkLoad` should say `hasDefault` for each column. A column without it is treated as one that has a default.
+- **A field that the table does not have** makes an insert with `KnexRepository` fail at the first row. `MikroRepository` ignores a field that the entity does not have, as `insert()` does.
+
 When `bulkInsert()` fails, it destroys the stream you passed, so a stream that reads from another database gives its connection back. If you build that stream from others, join them with `pipeline()` from `stream`. After `source.pipe(stream)`, only `stream` is destroyed, and `source` stays open. On SQL Server, take the rows from `KnexRepository.stream()`, not from a raw `knex(...).stream()`: when a raw one is destroyed, knex gives its connection back while rows still arrive, and the next query can hang.
 
 #### KnexRepository — `resolveBulkInsertStrategy(knex)`
@@ -1003,60 +1050,68 @@ await scope.transaction(async () => {
 
 An error of `bulkInsert()` after its rows started to be sent (the input stream failing after its first row, a hook or mapper error on a later row, a strategy error) makes the transaction rollback-only: if the code catches it, the transaction ends in `TransactionRolledBackError`, and none of its rows are committed. An error before anything is sent (the input stream failing on its first row, a hook or mapper error on the first row) does not: if the code catches that one, the header above is committed without rows. Let `bulkInsert()` errors leave the callback when the header must not be saved alone. See [Which errors make a transaction rollback-only](#which-errors-make-a-transaction-rollback-only).
 
-> **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — with Knex, the call that comes after the insert is refused with `ERR_BULK_INSERT_OPEN`, and an insert that comes after another running call waits on PostgreSQL and can fail on SQL Server. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
+> **Caveat — one connection per transaction.** A transaction pins a single connection, so do **not** run `bulkInsert()` concurrently with other repository calls in the same `scope.transaction()` (e.g. inside `Promise.all([...])`) — the call that comes after the insert is refused with `ERR_BULK_INSERT_OPEN`, and an insert that comes after another running call waits on PostgreSQL and can fail on SQL Server. Await each operation in sequence. This is one case of the rule [no parallel repository calls inside a transaction](#rules-for-code-inside-a-transaction).
 >
-> **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy marks the (possibly wire-desynced) tedious connection as broken and closes it, so the pool replaces it and the next call works. Knex logs one warning about it: `Connection Error: closed after a failed bulk insert`. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback. Everywhere, also in the MikroORM strategy, `bulkInsert()` rejects only when the server has ended the load, because a rollback sent earlier is refused. If the server does not answer for 15 seconds (or for the strategy's `timeout`, when that is longer), the strategy closes the connection. `scope.transaction()` still rejects with the error of your callback. When the driver refuses a value, the error says why: `Column "price": Invalid number.` It leaves the value out, because errors end up in logs. SQL Server's own errors reach you unchanged, and the one for a duplicate key (2601, 2627) shows the key. A text that is too long is the server's error 4815, which gives the position of the column; its `number` is on the error's `cause`. Before 4.1, a load that failed on its input stream, a hook or the mapper left the transaction open with its locks, and the next call could run inside it.
+> **MSSQL error handling.** When a `BulkLoad` fails *outside* a transaction, the strategy marks the (possibly wire-desynced) tedious connection as broken and closes it, so the pool replaces it and the next call works. Knex logs one warning about it: `Connection Error: closed after a failed bulk insert`. *Inside* a transaction it leaves the connection open and lets the transaction's rollback clean up — closing it would break knex's own rollback. With MikroORM the connection stays open in both cases, and works afterwards. Everywhere, `bulkInsert()` rejects only when the server has ended the load, because a rollback sent earlier is refused. If the server does not answer for 15 seconds (or for the strategy's `timeout`, when that is longer), the strategy closes the connection. `scope.transaction()` still rejects with the error of your callback. When the driver refuses a value, the error says why: `Column "price": Invalid number.` It leaves the value out, because errors end up in logs. SQL Server's own errors reach you unchanged, and the one for a duplicate key (2601, 2627) shows the key. With Knex, a text that is too long is the server's error 4815, which gives the position of the column; its `number` is on the error's `cause`. With MikroORM, SQL Server converts the values, so more errors come from the server, and **their messages can show the value**: 245 for a text that is no number, 2628 for a text that is too long (above 4,000 characters it is 4815, as with Knex). The `number` of 245 and 2628 is on the error itself. Before 4.1, a load that failed on its input stream, a hook or the mapper left the transaction open with its locks, and the next call could run inside it.
 >
-> **Stream error semantics.** If the source stream errors mid-flow, or a row fails serialization (e.g. a circular reference in a JSON column), `bulkInsert()` rejects with that error and the acquired connection is released, and no unhandled `'error'` event escapes. A source that stops giving rows without an error ends with the [idle limit](#read-and-write-at-the-same-time-choose-the-connection-yourself) of `KnexRepository.bulkInsert()`, or earlier on SQL Server with the request timeout. `MikroRepository.bulkInsert()` has no idle limit, so give the source a timeout of its own there. Postgres `COPY` aborts atomically (no partial rows).
+> **Stream error semantics.** If the source stream errors mid-flow, or a row fails serialization (e.g. a circular reference in a JSON column), `bulkInsert()` rejects with that error and the acquired connection is released, and no unhandled `'error'` event escapes. A source that stops giving rows without an error ends with the [idle limit](#read-and-write-at-the-same-time-choose-the-connection-yourself), or earlier on SQL Server with the request timeout. Postgres `COPY` aborts atomically (no partial rows).
 >
-> **Empty strings (Postgres COPY).** The CSV serializer quotes empty strings, so `''` round-trips as `''` — only `null`/`undefined` become SQL `NULL`.
+#### What `COPY` and `BulkLoad` do not do
+
+- **`BulkLoad` runs no `INSERT` trigger, and checks no foreign key and no `CHECK` constraint.** So it can store a row that `insert()` refuses, and SQL Server marks these constraints as not trusted afterwards. `bulkOptions: { checkConstraints: true, fireTriggers: true }` in the options of the strategy turns both on. The load is then slower: in our measurement, 100,000 rows took 0.6 s instead of 0.4 s. Without these options, a database user without the right `ALTER` on such a table gets error 5304.
+- **`BulkLoad` writes no value into an identity column.** With MikroORM a given id fails with `ERR_BULK_INSERT_FIELDS`. With Knex, and with a `factory` of your own, identity and computed columns are left out without an error. `COPY` stores a given id.
+- **`COPY` ignores a rule of the table (`CREATE RULE`),** without an error.
+- **PostgreSQL refuses `COPY` into a view, and into a table with row level security** for a role that the policies count for.
+- **Neither runs an SQL fragment as a value,** such as `raw()` of MikroORM. The insert fails.
+
+The toolkit does not switch to another way because of a table or a value. For such a table use `insertMany()`, or choose the batches of `INSERT`, which are much slower, as the strategy of the repository:
+
+```typescript
+new KnexRepository(scope, mapper, { ...config, bulkInsertStrategy: new FallbackBulkInsertStrategy() })       // from '/knex'
+new MikroRepository(scope, mapper, { ...config, bulkInsertStrategy: new KyselyChunkedBulkInsertStrategy() }) // from '/mikro'
+```
+
+The first `bulkInsert()` of a repository reads the columns of the table from the database, and does not read them again. So restart the service after you change the columns or their defaults. For `BulkLoad` you can pass `cacheSchema: false` to the strategy instead.
+
+On SQL Server, use `nvarchar` columns for letters outside the collation of the database.
 
 #### MikroRepository — `resolveMikroBulkInsertStrategy(deps)`
 
-MikroORM v7's Kysely keeps its `pg.Pool` / tedious connections in hash-private fields — there is no `em.getKnex()` to extract a usable raw connection. The Mikro-side strategies therefore take a caller-managed driver resource (a `pg.Pool` you also pass to MikroORM via `driverOptions: new PostgresDialect({ pool })`, or a tedious connection factory).
+`MikroRepository` calls the resolver itself. So it uses `COPY` on PostgreSQL, and `BulkLoad` on SQL Server when [`onCreateConnection: allowBulkLoad`](#peer-dependencies) is in the configuration of MikroORM. The repository needs no configuration for that:
 
 ```typescript
-import { Pool } from 'pg'
-import { PostgresDialect } from 'kysely'
-import { MikroORM } from '@mikro-orm/core'
-import { MikroIdentityMapper } from '@cleverjs/toolkit'
-import {
-  MikroConnectionScope, MikroRepository,
-  resolveMikroBulkInsertStrategy,
-} from '@cleverjs/toolkit/mikro'
-
-const pgPool = new Pool({ host, port, user, password, database })
-
-const orm = await MikroORM.init({
-  driver: PostgreSqlDriver,
-  driverOptions: new PostgresDialect({ pool: pgPool }),  // ← share the pool
-  dbName: database,
-  // ...
-})
-
 const repo = new MikroRepository(new MikroConnectionScope(orm.em.fork()), mapper, {
   entityClass: UserEntity,
   conditionRegistry,
-  bulkInsertStrategy: resolveMikroBulkInsertStrategy({
-    kysely: orm.em.getKysely(),
-    pgPool,                                              // ← same pool to the strategy
-  }),
 })
 
 await repo.bulkInsert(stream)
 ```
 
+In our measurement, 200,000 rows with 5 columns took 0.4 s with `COPY` on PostgreSQL, and 1.7 s in batches. On SQL Server they took 1.2 s with `BulkLoad`, and about 40 s in batches.
+
+Set `bulkInsertStrategy` in the configuration of the repository to use another strategy, or the same one with options, for example `new MssqlBulkLoadBulkInsertStrategy({ timeout: 0 })`.
+
 Selection rules (resolver):
 
 | Detected dialect + resource | Strategy | Mechanism |
 |---|---|---|
-| `postgres` + `pgPool` | `PostgresCopyBulkInsertStrategy` | `COPY ... FROM STDIN` via `pg-copy-streams`, streamed from the shared `pg.Pool` |
-| `mssql` + `mssqlFactory` | `MssqlBulkLoadBulkInsertStrategy` | TDS `BulkLoad`; schema discovered through Kysely (`KyselyMssqlSchemaInspector`) |
-| anything else | `KyselyChunkedBulkInsertStrategy` (default) | Chunked multi-row `INSERT` via Kysely (default batch 1000, lowered to [what the database takes](#how-many-rows-one-insert-takes)) |
+| `postgres` | `PostgresCopyBulkInsertStrategy` | `COPY ... FROM STDIN` via `pg-copy-streams`, on a connection of MikroORM. With `pgPool`, a call outside a transaction takes its connection from that pool |
+| `mssql` | `MssqlBulkLoadBulkInsertStrategy` | TDS `BulkLoad` on a connection of MikroORM; in batches without `allowBulkLoad`. With `mssqlFactory`, a call outside a transaction takes its connection from that factory |
+| anything else | `KyselyChunkedBulkInsertStrategy` | Multi-row `INSERT` in batches (default batch 1000, lowered to [what the database takes](#how-many-rows-one-insert-takes)) |
+
+A strategy of your own gets the rows as the mapper returned them. It can hand them on to a strategy of the toolkit, also for another table, or, outside `scope.transaction()`, in a transaction of its own:
+
+```typescript
+new KyselyChunkedBulkInsertStrategy().execute({ ...context, table: 'staging' })
+context.kysely.transaction().execute((trx) => new KyselyChunkedBulkInsertStrategy().execute({ ...context, kysely: trx }))
+```
+
+`bulkInsert()` and `stream()` find the schema as MikroORM does: the one of the entity, else the one of the `EntityManager`, else the one of the configuration. One case can differ from `insert()`: an entity that names the default schema of the database, such as `public`. `insert()` leaves that name out, but `COPY` and `stream()` use it. So they use another table than `insert()` when `search_path` finds a table of that name in another schema first.
 
 Dialect detection reads `kysely.getExecutor().adapter.constructor.name`. Override via the `dialect` field of the resolver deps if needed.
 
-**MSSQL example:**
+**A connection of your own for `BulkLoad`.** You need this only to keep the load off the pool of MikroORM. `tedious` then converts the values, a `Date` in UTC unless its options say otherwise, and inside a transaction the rows go in batches:
 
 ```typescript
 import { Connection } from 'tedious'
@@ -1078,27 +1133,17 @@ const strategy = resolveMikroBulkInsertStrategy({
 
 #### Transaction semantics (Mikro side)
 
-`KyselyChunkedBulkInsertStrategy` uses the transactional Kysely from the scope and therefore participates in `scope.transaction()` like any other write — rollback discards the inserted rows.
+All three strategies run on the connection of the transaction: `COPY`, `BulkLoad` and the batches. So the rows belong to `scope.transaction()` like any other write, and a rollback removes them.
 
 An error of `bulkInsert()` after its rows started to be sent (the input stream failing after its first row, a hook or mapper error on a later row, an error the strategy throws itself) makes the transaction rollback-only, and none of its rows are committed. An error before anything is sent (the input stream failing on its first row, a hook or mapper error on the first row) does not. See [Which errors make a transaction rollback-only](#which-errors-make-a-transaction-rollback-only).
 
-`PostgresCopyBulkInsertStrategy` and `MssqlBulkLoadBulkInsertStrategy` cannot run inside a MikroORM transaction (Kysely holds the transactional connection and won't release it externally). When the repository's `EntityManager` is in a transaction (inside `scope.transaction()`, or inside any MikroORM transaction such as `orm.em.transactional()`), they **transparently fall back** to `KyselyChunkedBulkInsertStrategy` so commit/rollback still work — just at the chunked-INSERT rate instead of native COPY / BulkLoad speed. Pass `fallbackInTransaction: false` to the strategy options to throw instead of falling back.
-
-```typescript
-// Outside scope.transaction() — uses native COPY:
-await repo.bulkInsert(millionRowStream)
-
-// Inside scope.transaction() or another MikroORM transaction — silently falls back to chunked INSERT (still transactional):
-await scope.transaction(async () => {
-  await repo.bulkInsert(smallStream)
-})
-```
+Only a `BulkLoad` with a `factory` of your own cannot run inside a MikroORM transaction, because its connection is another one. Inside `scope.transaction()`, or inside any other MikroORM transaction such as `orm.em.transactional()`, its rows go in batches on the connection of the transaction. Pass `fallbackInTransaction: false` to the strategy to get an error instead. Without a `factory`, and for `PostgresCopyBulkInsertStrategy`, this option has no effect.
 
 #### How many rows one `INSERT` takes
 
-A database limits the parameters of one statement: 65,535 on PostgreSQL, and about 2,100 on SQL Server, which also takes at most 1,000 rows in one `INSERT`. With 3 columns, SQL Server takes 699 rows at once.
+A database limits the parameters of one statement: 65,535 on PostgreSQL, and about 2,100 on SQL Server, which also takes at most 1,000 rows in one `INSERT`.
 
-- **The batched strategies** lower the batch to this limit, also when you pass your own `batchSize`. Outside a transaction, the batches sent before a failed one stay saved. Call `bulkInsert()` inside `scope.transaction()` to save all rows or none.
+- **The batched strategies** lower the batch to this limit, also when you pass your own `batchSize`. On SQL Server they put at most 500 values into one statement, so 100 rows with 5 columns. In our measurement, each row took almost twice as long when a statement had 2,000 values. Outside a transaction, the batches sent before a failed one stay saved. Call `bulkInsert()` inside `scope.transaction()` to save all rows or none.
 - **`KnexRepository.insertMany()` on SQL Server** splits a larger insert into several statements in one transaction, so either all rows are saved or none. On other databases `insertMany()` sends one statement, and the database rejects it above its limit.
 - **A SQL Server table with a trigger** does not let a repository read the saved rows back in the same statement and fails with error `334`, with any number of rows. With an insert trigger, `insert()` and `insertMany()` fail. With an update trigger, `KnexRepository.updateOne()` and `updateById()` fail, while `update()` works. For `MikroRepository`, set `hasTriggers: true` on the entity, and inserts work.
 - **A long `$in` list is not split.** On SQL Server, a query of `KnexRepository` fails above about 2,098 values, and `MikroRepository.stream()` above 2,094.
@@ -1256,7 +1301,7 @@ Engine-bound code is split into per-engine subpaths so each peer dependency stay
 |---|---|---|---|
 | `@cleverjs/toolkit` | Engine-agnostic: `IRepository`, `IConnectionScope`, `ITransactionLock`, `TransactionRolledBackError`, `LockNotGrantedError`, `isUniqueViolation`, `isForeignKeyViolation`, `isDeadlock`, `IBulkInsertStrategy` (contract), `FieldMapper`, `IdentityMapper`, `MikroFieldMapper`, `MikroIdentityMapper`, `Paginator`, `Cloner`, helpers, type guards, `listWithPagination` | none | none |
 | `@cleverjs/toolkit/knex` | `KnexRepository`, `KnexConnectionScope`, `PostgresBulkInsertStrategy`, `MssqlBulkInsertStrategy`, `FallbackBulkInsertStrategy`, `MssqlSchemaInspector`, `resolveBulkInsertStrategy`, `resolveTediousDataType` | none | `knex` (you construct it); `pg-copy-streams` for postgres bulk, `tedious` for mssql bulk |
-| `@cleverjs/toolkit/mikro` | `MikroRepository`, `MikroConnectionScope`, `KyselyChunkedBulkInsertStrategy`, `PostgresCopyBulkInsertStrategy`, `MssqlBulkLoadBulkInsertStrategy`, `KyselyMssqlSchemaInspector`, `detectKyselyDialect`, `resolveMikroBulkInsertStrategy` | `@mikro-orm/core`, `kysely` | `pg-copy-streams` for postgres COPY, `tedious` for mssql BulkLoad |
+| `@cleverjs/toolkit/mikro` | `MikroRepository`, `MikroConnectionScope`, `KyselyChunkedBulkInsertStrategy`, `PostgresCopyBulkInsertStrategy`, `MssqlBulkLoadBulkInsertStrategy`, `allowBulkLoad`, `KyselyMssqlSchemaInspector`, `detectKyselyDialect`, `resolveMikroBulkInsertStrategy` | `@mikro-orm/core`, `kysely` | `pg` and `pg-copy-streams` for postgres COPY; `tedious` for mssql BulkLoad with a `factory` |
 | `@cleverjs/toolkit/objects` | Object helpers only (`removeNullish`, `removeUndefined`, etc.) | none | none |
 | `@cleverjs/toolkit/streams` | `writeRow`, `peekAndReplayStream` | none | none |
 
@@ -1274,10 +1319,43 @@ This is a contract, not a convention: `pnpm check:peers` loads every built entry
 - **A `stream()` fails with `ERR_STREAM_IDLE` when nobody takes a row for 5 minutes.** Before, it could wait for ever and hold a connection. A loop that works longer than that on one row fails now too. Set another limit with `repository.stream(payload, { idleMs })`.
 - **A `stream()` that is stopped early inside a transaction ends its query.** Before, the toolkit read the other rows and threw them away, so an error in one of them made the transaction rollback-only. Now such an error counts only when the database has already reported it. That can happen for rows the toolkit read ahead, and always for `knex.raw()` on SQL Server.
 - **Another call of the transaction while its stream is open is refused** with the code `ERR_STREAM_OPEN`, a nested `scope.transaction()` and `bulkInsert(repository.stream())` included. The README of 4.0 forbade such calls, but they worked with short results. With large ones they hung. Look for repository calls inside a `for await` over a `stream()`, and read the rows into an array first.
-- **Knex: another call of the transaction while its `bulkInsert()` runs is refused** with the code `ERR_BULK_INSERT_OPEN`. A call made by the source of the insert waited for ever before on PostgreSQL, and on SQL Server it failed with `Can't rollback transaction`. A parallel one, such as `Promise.all([repo.bulkInsert(rows), other.insert(row)])`, worked on PostgreSQL, and on SQL Server only for the first insert of a repository. Await them one after another. The same goes for two parallel `bulkInsert()`, and for a bulk insert strategy of your own that calls a repository of the same transaction. See [Read and write at the same time](#read-and-write-at-the-same-time-choose-the-connection-yourself).
-- **Knex: a `bulkInsert()` fails with `ERR_STREAM_IDLE` when its source gives no row for 5 minutes**, the first row included. This can hit `bulkInsert(repository.stream(payload))` with a query that takes longer than that. Raise the limit with `bulkInsert(rows, { idleMs })`.
+- **MikroORM on PostgreSQL: `bulkInsert()` uses `COPY` by default**, also inside a transaction. Before, it inserted in batches of 1,000 rows. Install `pg` and `pg-copy-streams`. Without them the rows still go in batches, and one warning per process says so. `resolveMikroBulkInsertStrategy()` gives the `COPY` strategy on PostgreSQL now without `pgPool` too, so this also reaches code that calls the strategy itself. Look at these things:
+  - PostgreSQL refuses `COPY` into a view, and into a table with row level security. Give such a repository [the batches as its strategy](#what-copy-and-bulkload-do-not-do). A table with a rule (`CREATE RULE`) needs them too, because `COPY` ignores the rule without an error.
+  - Outside a transaction, a failed `COPY` saves no row at all. Before, the batches sent before the error stayed saved.
+- **MikroORM on SQL Server: add `onCreateConnection: allowBulkLoad`** to [the configuration of MikroORM](#peer-dependencies), and `bulkInsert()` uses `BulkLoad`, also inside a transaction. Without the line it still inserts in batches, and prints one warning per process. The line changes these things:
+  - `INSERT` triggers do not run, and foreign keys and `CHECK` constraints are not checked. The batches of 4.0 did both. To keep them, configure the repository with `new MssqlBulkLoadBulkInsertStrategy({ bulkOptions: { checkConstraints: true, fireTriggers: true } })`. Without these options, a database user without the right `ALTER` on such a table gets error 5304.
+  - A number with a fraction for an integer column fails. The batches cut the fraction off.
+  - The request timeout of the connection, 60 seconds by default, counts the whole load and not one batch. For a longer load, pass `timeout` to the strategy.
+  - Outside a transaction, a failed load saves no row at all. Before, the batches sent before the error stayed saved.
+  - For a column with a default, a mix of `undefined` and values is refused.
+  - A very small insert takes a little longer: 10 rows took 5 ms instead of 2 ms in our measurement.
+- **MikroORM on SQL Server: remove a `factory` that you made only to get `BulkLoad`**, and add the line above. With a `factory` the strategy works as before, outside a transaction only.
+- **MikroORM: a given id of an autoincrement key is not dropped any more.** Before, `bulkInsert()` ignored it without an error, and the database chose another one. Now PostgreSQL stores it, and SQL Server refuses it. Only `BulkLoad` with a `factory` still leaves it out. Look for rows with an id that you did not mean, such as `id: 0`. `null` and `undefined` still give the id of the database.
+- **MikroORM: `bulkInsert()` stores a `Date` as `insert()` does**, in the time zone of the MikroORM configuration, unless you configured `BulkLoad` with a `factory`. Before, a `timestamp` column without a time zone got the time in the zone of the process, and on SQL Server a `datetime2` column got a time that was up to 2 ms off.
+- **SQL Server with `BulkLoad`: a text that is too long** gives an error that names the column. The error 4815 of the server, with its `number`, is on the `cause`.
+- **MikroORM: a bulk insert strategy of your own** now gets the autoincrement key too, when the rows have that field. Before, the toolkit left it out.
+- **MikroORM: an array for a JSON column is stored as JSON.** Before, PostgreSQL refused it, and stored an empty one as `{}`.
+- **MikroORM: an SQL fragment as a value, such as `sql` of Kysely, fails** with `COPY` and `BulkLoad`. The batches run it, as before.
+- **MikroORM: `bulkInsert()` and `stream()` use the schema of the `EntityManager` or of the configuration** when the entity names none, as `insert()` does. Before, they used the table that the database found by its bare name, and that could be another one. An entity that names the default schema [can still differ](#mikrorepository--resolvemikrobulkinsertstrategydeps).
+- **MikroORM: `getTable()` returns `schema.table` in that case,** and not the bare name. Look for a subclass that puts it into SQL of its own as `"${this.getTable()}"`, or uses it as the key of a lock.
+- **Knex on PostgreSQL: `bulkInsert()` writes some values in another way.** Look at two cases. A `Date` in a `timestamp` column without a time zone was stored in UTC, and is now stored in the time zone of the process. A field with `undefined` gets the default of the column, and not `NULL`. Arrays and `Buffer` values are now written as `insert()` writes them.
+- **Another call of the transaction while its `bulkInsert()` runs is refused** with the code `ERR_BULK_INSERT_OPEN`, with both repositories. With MikroORM such a call worked before, because the connection was free between two batches. With Knex, a call made by the source of the insert waited for ever on PostgreSQL, and on SQL Server it failed with `Can't rollback transaction`. A parallel one, such as `Promise.all([repo.bulkInsert(rows), other.insert(row)])`, worked on PostgreSQL, and on SQL Server only for the first insert of a repository. Await them one after another. The same goes for two parallel `bulkInsert()`, and for a bulk insert strategy of your own that calls a repository of the same transaction. See [Read and write at the same time](#read-and-write-at-the-same-time-choose-the-connection-yourself).
+- **A `bulkInsert()` fails with `ERR_STREAM_IDLE` when its source gives no row for 5 minutes**, the first row included. This can hit `bulkInsert(repository.stream(payload))` with a query that takes longer than that. Raise the limit with `bulkInsert(rows, { idleMs })`. It can also hit a source that reads from the same pool: outside a transaction, `COPY` and `BulkLoad` of `MikroRepository` hold one connection of the pool to its last row, where the batches gave it back in between. Such a source needs a second connection.
+- **All rows of one `bulkInsert()` must have the same fields**, with both repositories on every database. Otherwise the insert fails with `ERR_BULK_INSERT_FIELDS`. Before, a field that a later row did not have was filled with `NULL` or with the default of the column, depending on the database and the strategy. A field that only a later row had was dropped without an error. Look for sources that leave a field out where it has no value, and give it `null` there. With MikroORM, a row that left a field out got the default of the column. To keep that, give `undefined` and not `null`:
+
+  ```typescript
+  { name: 'Ana', city: 'Bled' }, { name: 'Bor' }                  // 4.0: Bor got NULL or the default. 4.1: refused
+  { name: 'Ana', city: 'Bled' }, { name: 'Bor', city: null }      // NULL
+  { name: 'Ana', city: 'Bled' }, { name: 'Bor', city: undefined } // the default; BulkLoad refuses the mix
+  ```
+
+- **SQL Server with `BulkLoad`: an explicit `null` is stored as `NULL`.** Before, the column got its default. So a `null` for a `NOT NULL` column with a default fails now. For a column with a default, `undefined` still gives the default when every row has it, and is refused when only some rows have it. `bulkOptions: { keepNulls: false }` in the options of the strategy brings back the default for both.
+- **SQL Server with `BulkLoad`: a time keeps its milliseconds** in a `datetime2`, `datetimeoffset` or `time` column. Before, it was rounded to the full second without an error, and a time after 23:59:59.5 made the load fail.
+- **A hook and a mapper see the first row of a `bulkInsert()` once.** Before, they got it twice.
+- **On PostgreSQL below 16, `bulkInsert()` fails now** with a syntax error of the server. The toolkit supports PostgreSQL 17 and later.
+- **Unit tests that give `MikroRepository` a mocked `EntityManager`:** `bulkInsert()` and `stream()` now call `getDriver().getSchemaName()` and `getPlatform().getDefaultSchemaName()` on it.
 - **On PostgreSQL, a `stream()` outside a transaction now opens one for the time of the read.** If the server sets `idle_in_transaction_session_timeout`, it ends a stream whose reader rests longer than that. Before, it did not.
-- **Knex on PostgreSQL: a `bulkInsert()` that was not awaited** no longer leaves its rows in the table when the transaction rolls back at that moment.
+- **PostgreSQL: a `bulkInsert()` that was not awaited** no longer leaves its rows in the table when the transaction rolls back at that moment.
 - **Knex on SQL Server: an `updateOne()` or `updateById()` that was not awaited**, and whose second statement comes after the callback has returned, now rolls the transaction back. Before, the transaction could commit without the update. On PostgreSQL and with MikroORM it still can, so await every call.
 - **`MikroRepository.stream()` on SQL Server** is slower: 200,000 rows took 0.5 s instead of 0.2 s in our measurement, and it can show changes made after it began. In return, a lost connection no longer hangs it or ends the process. It needs a `tedious` newer than 20.0.0, which [`@mikro-orm/mssql` 7.2.13 or later](#raise-mikroorm-and-its-driver-package-to-7213-or-later) brings. On PostgreSQL, `stream()` became three to four times faster.
 - **Narrower peer ranges:** `knex` `>=3.3.0 <3.4.0` (was `^3.0.0`), `kysely` `>=0.29.9 <0.30.0` (was `>=0.27.0`), `tedious` `^20.0.0` (was `^19.0.0 || ^20.0.0`). A service on another version gets a peer warning, or an error if its package manager is strict about peers. Raise the package.
@@ -1317,14 +1395,14 @@ Raise every `@mikro-orm/*` package of the service together, to the same version:
 13. **A custom `IConnectionScope` with its own `transaction()`.** It gets no rollback-only. With MikroORM it gets one fork per call, but not lazy loading after its transaction ends. Pass its transactions to `MikroConnectionScope.transaction()` or `KnexConnectionScope.transaction()` instead. See [What rollback-only does not cover](#what-rollback-only-does-not-cover).
 14. **Raw queries and methods a subclass of a repository adds.** They are not covered by rollback-only. Follow the rules by hand there.
 15. **Jobs outside a request** (MikroORM). Nothing to change: repository calls on `orm.em` outside `RequestContext` now work.
-16. **`bulkInsert()` inside a MikroORM transaction the toolkit did not open** (`orm.em.transactional()`, `em.begin()`). In 3.x COPY / BulkLoad wrote its rows outside that transaction, so they stayed after a rollback. Now they are written inside it. With `fallbackInTransaction: false` such a call now throws instead of writing outside the transaction. With `disableTransactions` there is no transaction, so COPY / BulkLoad run directly.
+16. **`bulkInsert()` inside a MikroORM transaction the toolkit did not open** (`orm.em.transactional()`, `em.begin()`). In 3.x COPY / BulkLoad wrote its rows outside that transaction, so they stayed after a rollback. Now they are written inside it. With `fallbackInTransaction: false` such a call throws instead of writing outside the transaction; since 4.1 this holds only for BulkLoad with a `factory`, because the others run inside the transaction. With `disableTransactions` there is no transaction, so COPY / BulkLoad run directly.
 
 ### Behaviour that did not change, worth knowing
 
 These are the same as in 3.1.1, all with MikroORM.
 
 - **A new, unsaved entity passed as a relation value stays marked saved, with an id, after a failed write.** A retry with the same object fails on the foreign key. Create the entity again, or save it in its own call first.
-- **A `bulkInsert()` with a related entity the caller holds adds its rows to that entity's loaded collection** (the first row twice), whether it succeeds or fails. A later write with that entity does not save them. A test pins the failed case; the successful case follows from the same code, because the rows are mapped before anything is sent.
+- **A `bulkInsert()` that fails because its rows hold a related entity adds these rows to that entity's loaded collection.** A later write with that entity does not save them.
 - **`update()` by condition with an entity in a polymorphic relation writes the wrong type**: the entity's id goes into the type column. `updateOne()` and `updateById()` write the right link.
 
 ### Find the patterns with ESLint

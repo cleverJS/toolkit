@@ -212,16 +212,11 @@ describe.each(targets)('other calls of a transaction while one of its streams is
 
     const mostRowsOfOneStatement = library === 'MikroORM' && database === 'mssql' ? 1000 : 3000
 
-    const largeWrites: [string, number, () => Promise<unknown>][] = [
-      ['a large insertMany()', mostRowsOfOneStatement, () => target.notes.insertMany(numberedNotes('part', mostRowsOfOneStatement))],
-      ['bulkInsert()', 3000, () => target.notes.bulkInsert(Readable.from(numberedNotes('part', 3000)))],
-    ]
-
-    it.each(largeWrites.slice(0, library === 'MikroORM' ? 2 : 1))(
-      'asked for after %s that is not awaited yet: both work, or that call is refused at once and nothing is saved',
-      async (_name, inserted, write) => {
+    it(
+      'asked for after a large insertMany() that is not awaited yet: both work, or that call is refused at once and nothing is saved',
+      async () => {
         const outcome = await inTransaction(async () => {
-          const written = settledWithin(AT_ONCE_MS, write())
+          const written = settledWithin(AT_ONCE_MS, target.notes.insertMany(numberedNotes('part', mostRowsOfOneStatement)))
           void caught(written)
           const rows = await read(20_000)
           await written
@@ -230,7 +225,7 @@ describe.each(targets)('other calls of a transaction while one of its streams is
 
         const saved = (await savedNotes(server)).length
         expect([
-          [20_000, inserted],
+          [20_000, mostRowsOfOneStatement],
           ['ERR_STREAM_OPEN', 0],
         ]).toContainEqual([outcome, saved])
         expect(await answerOf(target, server)).toEqual(ANSWERS)
@@ -405,24 +400,6 @@ describe.each(targets)('other calls of a transaction while one of its streams is
       expect(seen.error).toMatchObject(besideStream)
       expect(seen.isInputDestroyed).toBe(true)
       await expectSaved(['before', 'after'])
-    })
-
-    it.runIf(library === 'MikroORM')('bulkInsert() whose input asks for a stream of the same transaction is refused', async () => {
-      const lazily = async function* (): AsyncGenerator<{ text: string }> {
-        for await (const { id } of await read(3000)) {
-          yield { text: `row ${id}` }
-        }
-      }
-
-      const error = await rejectionOf(
-        inTransaction(async () => {
-          await note('before')
-          await target.notes.bulkInsert(Readable.from(lazily()))
-        })
-      )
-
-      expect(error).toMatchObject(besideStream)
-      await expectSaved([])
     })
   })
 
