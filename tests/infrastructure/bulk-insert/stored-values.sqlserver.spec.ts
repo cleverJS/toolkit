@@ -106,7 +106,7 @@ describe.skipIf(!isSqlServerConfigured())('the values that bulkInsert() of a Mik
   }
 
   describe.each(ways)('with %s', (way, strategy) => {
-    it.each(inBothWays)('%s, the same as with insert()', async (_name, row) => {
+    it.each(inBothWays)('stores %s', async (_name, row) => {
       await expectSameAsInsert(library.types(strategy), row)
     })
 
@@ -143,7 +143,7 @@ describe.skipIf(!isSqlServerConfigured())('the values that bulkInsert() of a Mik
       expect(await saved('nvc20')).toEqual([])
     })
 
-    it.runIf(way === 'BulkLoad').each(withBulkLoad)('%s, the same as with insert()', async (_name, row) => {
+    it.runIf(way === 'BulkLoad').each(withBulkLoad)('stores %s', async (_name, row) => {
       await expectSameAsInsert(library.types(strategy), row)
       expect(library.sent.filter((text) => text.startsWith('insert bulk'))).toHaveLength(1)
     })
@@ -156,7 +156,7 @@ describe.skipIf(!isSqlServerConfigured())('the values that bulkInsert() of a Mik
     })
   })
 
-  it('300 numbers of any size, in float, real and decimal, with BulkLoad as with insert()', async () => {
+  it('stores 300 numbers of any size in float, real and decimal, with BulkLoad', async () => {
     let seed = 7
     const random = (): number => {
       seed = (seed * 16_807) % 2_147_483_647

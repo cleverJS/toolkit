@@ -62,6 +62,7 @@ interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity 
 
 **Constraints:**
 - `findAll` / `findPartial` / `stream`: when `paginator` is provided with `limit > 1`, `sort` is **required** (throws otherwise); `stream` needs it with any `paginator`.
+- `select`, `sort` and `condition` take domain names. `MikroRepository.stream` takes property and column names too (4.1; before, only column names); a name that is both means the property. Its rows have domain names, a relation as its key, and values as the driver gives them (PostgreSQL: a time as text).
 - `findById` / `updateById` / `deleteById`: sugar over `findOne`/`updateOne`/`delete` with an equality condition on `repository.primary`. Scalar for a single-column key; `{ column: value }` (keys = `repository.primary`, DB-side names) for composite keys. Throw on: no primary key configured, nullish id, scalar for composite key, missing/extra/null keys in the object payload — misuse never widens the filter. Helper `buildPrimaryKeyCondition(primary, id)` is exported for custom implementations.
 - `updateOne`: throws if zero or more than one entity matches the condition, and (KnexRepository) if the row is deleted between its SELECT and UPDATE — run inside `scope.transaction()` to prevent rather than detect that race.
 - `KnexRepository.insert` / `updateOne` use `INSERT/UPDATE ... RETURNING` on PostgreSQL/MSSQL. On dialects without RETURNING (e.g. MySQL) they re-fetch the row with one extra SELECT (by payload PK values, else by `insertId` — trusted only on mysql/mysql2, single-column PK, positive integer). If the row cannot be identified, they throw — configure `primary`.
@@ -104,8 +105,8 @@ new FieldMapper<User, UserRow>({ isActive: 'is_active', createdAt: 'created_at' 
 // MikroORM — identity
 new MikroIdentityMapper<User, UserEntity>(UserEntity)
 
-// MikroORM — field mapping
-new MikroFieldMapper<User, UserEntity>(UserEntity, { isActive: 'is_active' })
+// MikroORM — field mapping (keys = domain names, values = property names of the entity, not column names)
+new MikroFieldMapper<User, UserEntity>(UserEntity, { isActive: 'active' })
 ```
 
 ### Query types
@@ -317,13 +318,13 @@ MikroORM.init({ /* ... */ onCreateConnection: allowBulkLoad })
 
 **The rows are ready:** the repository hook `beforeInsert` and the mapper prepare them, `bulkInsert()` only writes them.
 
-- Mikro: no `beforeCreate`, `onCreate`, entity `default` or custom type runs. Put `createdBy` and the like into `beforeInsert`, which runs for each row in the async context of the call.
+- Mikro: no `beforeCreate`, `onCreate`, entity `default` or custom type runs. Put `createdBy` and the like into `beforeInsert`, which runs for each row in the async context of the call. A custom type that encrypts or hashes a field does not run either: the value is stored as given, without an error (4.0 too). Encrypt in the mapper or the hook instead of in a type, or use `insertMany()`.
 - One table is filled. Relation: insert the parents first and give their keys (`{ user: 1 }`). Never give a related object, a loaded one included: into a text key it can be stored as JSON text without an error.
 - One type for a field in all rows. In batches on SQL Server, a number beside a text changes the text (`1` and `'007'` → `7`).
 - A field that no row has, `undefined`, and with Mikro `null` for an autoincrement key: the default of the database. Any other `null` stays `NULL`.
 - `Date`, `Buffer`, `bigint`, arrays, and objects for JSON columns are encoded; `FallbackBulkInsertStrategy` of Knex does not encode them, so `JSON.stringify()` an array for a JSON column there. A `Date`: Mikro as `insert()` stores it; Knex with COPY in the time zone of the process.
 - What the database refuses is its own error. Only a too long text with BulkLoad gives an error that names the column, with 4815 on the `cause`. The toolkit does not switch to another way because of a table or a value. Mikro goes in batches only when that strategy is configured, a BulkLoad with a `factory` runs inside a transaction, the database has no fast way, `pg` or `pg-copy-streams` is missing, or `allowBulkLoad` is not set (the last two with one warning per process; Knex throws without the packages).
-- BulkLoad runs no `INSERT` trigger, and checks no foreign key and no `CHECK` (they become not trusted). `bulkOptions: { checkConstraints: true, fireTriggers: true }` turns both on; the load is slower. Without these options such a table needs the right `ALTER` (else 5304).
+- BulkLoad runs no `INSERT` trigger, and checks no foreign key and no `CHECK` (they become not trusted). Nor does it run the `INSTEAD OF` trigger of a view: the rows go straight into the table behind it. `bulkOptions: { checkConstraints: true, fireTriggers: true }` turns the checks and the triggers on, also the one of a view; the load is slower. Without these options such a table needs the right `ALTER` (else 5304).
 - BulkLoad writes no identity column: Mikro refuses a given id with `ERR_BULK_INSERT_FIELDS`; Knex, and Mikro with a `factory`, leave identity and computed columns out without an error. COPY stores a given id.
 - COPY ignores a rule (`CREATE RULE`) without an error. PostgreSQL refuses COPY into a view (42809), and into a table with row level security for a role that the policies count for (0A000). For these use `insertMany()` or `bulkInsertStrategy: new KyselyChunkedBulkInsertStrategy()` (Knex: `new FallbackBulkInsertStrategy()`).
 - An SQL fragment as a value fails: `raw()` of MikroORM always, `sql` of Kysely and `knex.raw()` with COPY and BulkLoad.

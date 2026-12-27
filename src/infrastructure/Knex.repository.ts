@@ -121,11 +121,8 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
   public async insert(data: Omit<DomainEntity, TPrimaryKey>): Promise<DomainEntity> {
     const processed = this.config.hooks?.beforeInsert?.(data as DomainEntity) ?? data
     const entity = this.mapper.toEntity(processed as DomainEntity)
-    const result: unknown = await this.#send(
-      this.knex(this.config.table)
-        .insert(entity as Record<string, unknown>)
-        .returning('*')
-    )
+    const insert = this.knex(this.config.table).insert(entity)
+    const result: unknown = await this.#send(this.#returningRows(insert))
 
     const returned: unknown = Array.isArray(result) ? result[0] : result
     if (isRowObject(returned)) {
@@ -166,7 +163,8 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     const item = items[0] as DBEntity
     const primaryCondition = this.#buildPrimaryCondition(item)
 
-    const updateResult: unknown = await this.#send(this.knex(this.config.table).update(cleanedEntity).where(primaryCondition).returning('*'))
+    const update = this.knex(this.config.table).update(cleanedEntity).where(primaryCondition)
+    const updateResult: unknown = await this.#send(this.#returningRows(update))
 
     const returned: unknown = Array.isArray(updateResult) ? updateResult[0] : undefined
     if (isRowObject(returned)) {
@@ -217,7 +215,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
       ? items.map((i) => this.config.hooks!.beforeInsert!(i as DomainEntity) as Omit<DomainEntity, TPrimaryKey>)
       : items
     const entities = processed.map((i) => this.mapper.toEntity(i as DomainEntity) as Record<string, unknown>)
-    const insert = this.knex(this.config.table).insert(entities).returning('*')
+    const insert = this.#returningRows(this.knex(this.config.table).insert(entities))
     const result: unknown = await (this.#fitsOneStatement(insert, entities.length) ? this.#send(insert) : this.#insertInParts(entities))
 
     return result as R
@@ -277,6 +275,10 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
 
   async #sendAfterWrite<T>(query: PromiseLike<T>): Promise<T> {
     return KnexTransactionLevel.reportingFailure(KnexTransactionLevel.of(this.knex), () => this.#send(query))
+  }
+
+  #returningRows(write: Knex.QueryBuilder): Knex.QueryBuilder {
+    return this.#isMysqlDialect() ? write : write.returning('*')
   }
 
   #fitsOneStatement(insert: Knex.QueryBuilder, rows: number): boolean {

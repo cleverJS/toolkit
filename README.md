@@ -102,7 +102,7 @@ await repository.findAll({ condition })
 
 The condition builder is what makes `IRepository` truly ORM-independent: your services build conditions once, and each repository implementation serializes them to its native query format.
 
-> **Note:** When a mapper with field mapping is used (e.g. `FieldMapper`, `MikroFieldMapper`), condition field names, sort keys, and select fields accept **domain field names** (e.g. `isActive` instead of `is_active`). The repository automatically translates them to DB column names using the mapper's `getFieldMapping()`. Fields not in the mapping pass through unchanged.
+> **Note:** Conditions, sort and select take **domain field names** (e.g. `isActive` instead of `is_active`). When the mapper renames fields (e.g. `FieldMapper`, `MikroFieldMapper`), the repository translates the names with its `getFieldMapping()`. Fields not in the mapping pass through unchanged.
 
 ## Architecture
 
@@ -153,13 +153,14 @@ src/
     └── clone/                  # Deep cloning with strategy pattern
 ```
 
-Why transactions and streams work the way they do, and what else was considered, is written down in [`docs/adr/`](https://github.com/cleverJS/toolkit/tree/main/docs/adr):
+Why transactions, streams and bulk inserts work the way they do, and what else was considered, is written down in [`docs/adr/`](https://github.com/cleverJS/toolkit/tree/main/docs/adr):
 
 - [0001](docs/adr/0001-transactions-are-rollback-only.md): a failed repository call makes the transaction rollback-only
 - [0002](docs/adr/0002-stream-of-one-query-without-a-transaction.md): a service streams one query without a transaction
 - [0003](docs/adr/0003-streams-read-with-our-own-reader.md): streams read the rows with our own reader
 - [0004](docs/adr/0004-early-stop-ends-the-query.md): a stream in a transaction is read alone, and an early stop ends its query
 - [0005](docs/adr/0005-own-request-queue-for-knex-on-sql-server.md): a Knex transaction on SQL Server has its own request queue
+- [0006](docs/adr/0006-bulk-insert-writes-ready-rows.md): `bulkInsert()` writes rows that are ready
 
 ## Core Concepts
 
@@ -215,7 +216,7 @@ interface IMapper<DomainEntity, DBEntity> {
 }
 ```
 
-`getFieldMapping()` returns a `Record<domainField, dbField>` when the mapper renames fields, or `undefined` for identity mappers. Repositories use this to translate sort keys, select fields, and condition field names from domain to DB column names automatically.
+`getFieldMapping()` returns a `Record<domainField, dbField>` when the mapper renames fields, or `undefined` for identity mappers. Repositories use this to translate sort keys, select fields, and condition field names. For `KnexRepository` a `dbField` is the name of a column. For `MikroRepository` it is the name of a property of the entity.
 
 **Example — defining a domain model, DB entity, and mapper:**
 
@@ -326,11 +327,14 @@ const mapper = new MikroIdentityMapper<User, UserEntity>(UserEntity)
 ```typescript
 import { MikroFieldMapper } from '@cleverjs/toolkit'
 
+// Keys are domain field names, values are property names of the entity, not column names.
 const mapper = new MikroFieldMapper<User, UserEntity>(UserEntity, {
-  isActive: 'is_active',
-  createdAt: 'created_at',
+  isActive: 'active',
+  createdAt: 'created',
 })
 ```
+
+You need it only when the entity names its properties in another way than the domain. A property `isActive` with the column `is_active` works with `MikroIdentityMapper`, because MikroORM knows the column.
 
 You can always implement `IMapper` directly for complex transformations (computed fields, nested objects, etc.) — the built-in mappers cover the common case of flat field renaming.
 
@@ -479,7 +483,7 @@ class UserService {
 }
 ```
 
-The service depends only on `IRepository<User>` — it doesn't know or care whether it's backed by Knex or MikroORM. Conditions and sort use domain field names (`isActive`, not `is_active`).
+The service depends only on `IRepository<User>` — it doesn't know or care whether it's backed by Knex or MikroORM. Conditions, sort and select use domain field names (`isActive`, not `is_active`).
 
 ### Connection Scope (Transactions)
 
@@ -934,7 +938,7 @@ What to know about the query:
 - **Knex on SQL Server with READ_COMMITTED_SNAPSHOT OFF:** while the reader rests, SQL Server keeps some rows locked, and a writer of these rows waits. Turn the setting on, choose a shorter `idleMs`, or write the rows to a file first when the client is slow.
 - **On PostgreSQL, the session is `idle in transaction` between two reads.** If the server sets `idle_in_transaction_session_timeout`, it can end a slow stream.
 
-`repository.stream(payload, { idleMs })` reads in the same way. It returns the stream at once, so every error of the query comes while you read.
+`repository.stream(payload, { idleMs })` reads in the same way. It returns the stream at once, so every error of the query comes while you read. Its rows have the domain names, and the values as the driver gives them. With MikroORM, a relation is its key, and a time on PostgreSQL is a text.
 
 #### Read a very large result
 
@@ -999,7 +1003,7 @@ const rowCount = await repository.bulkInsert(stream)
 
 **The rows are ready: the hook and the mapper prepare them, and `bulkInsert()` only writes them, fast.** It is a way to load many rows, not to save entities:
 
-- **It does not run `beforeCreate`, `onCreate`, defaults or custom types of MikroORM entities.** The `beforeInsert` hook of the repository runs for each row, in the context of the call, so it can read an `AsyncLocalStorage` store. Fields such as `createdBy` belong there.
+- **It does not run `beforeCreate`, `onCreate`, defaults or custom types of MikroORM entities.** The `beforeInsert` hook of the repository runs for each row, in the context of the call, so it can read an `AsyncLocalStorage` store. Fields such as `createdBy` belong there. A custom type that encrypts or hashes a field does not run either, so the value is stored as you gave it, without an error, as in 4.0. For such a field, encrypt in the mapper or the hook instead of in a type, or use `insertMany()`.
 - **It fills one table.** For a relation, insert the parents first and give their keys: `{ user: 1, name: 'admin' }`. Do not give a related object, also not one that you have loaded: the insert fails, or, when the key is a text, can store the object as JSON in the key column.
 - **Give a field one type in all rows.** When a batch on SQL Server has the number `1` and the text `'007'` in one field, the server stores `7`.
 - **A field that no row has gets the default of the database.** So does `undefined`, and with MikroORM an autoincrement key with `null`. Any other `null` is stored as `NULL`.
@@ -1058,7 +1062,7 @@ An error of `bulkInsert()` after its rows started to be sent (the input stream f
 >
 #### What `COPY` and `BulkLoad` do not do
 
-- **`BulkLoad` runs no `INSERT` trigger, and checks no foreign key and no `CHECK` constraint.** So it can store a row that `insert()` refuses, and SQL Server marks these constraints as not trusted afterwards. `bulkOptions: { checkConstraints: true, fireTriggers: true }` in the options of the strategy turns both on. The load is then slower: in our measurement, 100,000 rows took 0.6 s instead of 0.4 s. Without these options, a database user without the right `ALTER` on such a table gets error 5304.
+- **`BulkLoad` runs no `INSERT` trigger, and checks no foreign key and no `CHECK` constraint.** So it can store a row that `insert()` refuses, and SQL Server marks these constraints as not trusted afterwards. The same holds for a view with an `INSTEAD OF` trigger: the rows go straight into the table behind the view. `bulkOptions: { checkConstraints: true, fireTriggers: true }` in the options of the strategy turns the checks and the triggers on, also the one of a view. The load is then slower: in our measurement, 100,000 rows took 0.6 s instead of 0.4 s. Without these options, a database user without the right `ALTER` on such a table gets error 5304.
 - **`BulkLoad` writes no value into an identity column.** With MikroORM a given id fails with `ERR_BULK_INSERT_FIELDS`. With Knex, and with a `factory` of your own, identity and computed columns are left out without an error. `COPY` stores a given id.
 - **`COPY` ignores a rule of the table (`CREATE RULE`),** without an error.
 - **PostgreSQL refuses `COPY` into a view, and into a table with row level security** for a role that the policies count for.
@@ -1357,6 +1361,8 @@ This is a contract, not a convention: `pnpm check:peers` loads every built entry
 - **On PostgreSQL, a `stream()` outside a transaction now opens one for the time of the read.** If the server sets `idle_in_transaction_session_timeout`, it ends a stream whose reader rests longer than that. Before, it did not.
 - **PostgreSQL: a `bulkInsert()` that was not awaited** no longer leaves its rows in the table when the transaction rolls back at that moment.
 - **Knex on SQL Server: an `updateOne()` or `updateById()` that was not awaited**, and whose second statement comes after the callback has returned, now rolls the transaction back. Before, the transaction could commit without the update. On PostgreSQL and with MikroORM it still can, so await every call.
+- **`MikroRepository.stream()` takes property names** in `select`, `sort` and `condition`, as `findAll()` does. Before, a property whose column has another name failed there. Column names still work, but a name that is a property, and also the column of another property, means the property now.
+- **`MikroRepository.stream()` works for an entity with a one-to-many relation.** Before, it failed with a `TypeError`.
 - **`MikroRepository.stream()` on SQL Server** is slower: 200,000 rows took 0.5 s instead of 0.2 s in our measurement, and it can show changes made after it began. In return, a lost connection no longer hangs it or ends the process. It needs a `tedious` newer than 20.0.0, which [`@mikro-orm/mssql` 7.2.13 or later](#raise-mikroorm-and-its-driver-package-to-7213-or-later) brings. On PostgreSQL, `stream()` became three to four times faster.
 - **Narrower peer ranges:** `knex` `>=3.3.0 <3.4.0` (was `^3.0.0`), `kysely` `>=0.29.9 <0.30.0` (was `>=0.27.0`), `tedious` `^20.0.0` (was `^19.0.0 || ^20.0.0`). A service on another version gets a peer warning, or an error if its package manager is strict about peers. Raise the package.
 

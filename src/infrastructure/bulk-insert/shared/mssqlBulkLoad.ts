@@ -6,7 +6,7 @@ import type { TediousDataType } from '../knex/mssql/sqlTypeMap'
 
 import { columnFinder } from './mssqlColumns'
 import { refusedFields } from './sameFields'
-import { assertNoSqlFragment } from './sqlFragment'
+import { TValueAsSent, valueToSend } from './sqlFragment'
 
 /**
  * Shared core of the MSSQL BulkLoad strategies. `MssqlBulkInsertStrategy`
@@ -46,8 +46,6 @@ export interface ILoadedColumn extends IMssqlColumnDescriptor {
   /** Turns a value into what `type` takes. */
   encode?: (value: unknown) => unknown
 }
-
-type TValueAsSent = (field: string, value: unknown) => unknown
 
 interface IBulkLoadOptions {
   /** BulkLoad request timeout in ms. `0` means no limit. Leave it out to use the connection's `requestTimeout`. */
@@ -253,12 +251,6 @@ function optionsOf({ type, options }: IMssqlColumnDescriptor): IMssqlColumnDescr
   return TIME_TYPES.has(type.name) ? { scale: FULL_TIME_SCALE, ...options } : options
 }
 
-function valueOf(row: unknown, key: string, valueAsSent?: TValueAsSent): unknown {
-  const given = Object.hasOwn(row as object, key) ? (row as Record<string, unknown>)[key] : undefined
-  assertNoSqlFragment(key, given)
-  return valueAsSent ? valueAsSent(key, given) : given
-}
-
 function keepsNulls(bulkOptions?: IMssqlBulkLoadFlags): boolean {
   return bulkOptions?.keepNulls ?? true
 }
@@ -272,7 +264,7 @@ function fieldsToLoad({ first, columns, objectToDBmapping, bulkOptions, valueAsS
       return []
     }
     const mayHaveDefault = column.isIdentity || (keepsNulls(bulkOptions) && column.hasDefault !== false)
-    const isLeftOut = mayHaveDefault && valueOf(first, key, valueAsSent) === undefined
+    const isLeftOut = mayHaveDefault && valueToSend(first, key, valueAsSent) === undefined
     if (column.isIdentity && !isLeftOut) {
       throw refusedFields(`BulkLoad cannot store a value for the identity column "${column.name}"`, 'Leave it out, or use insertMany().')
     }
@@ -362,7 +354,7 @@ function buildRowStream<T>(stream: PassThrough & AsyncIterable<T>, fields: ILoad
       try {
         for (const field of fields) {
           const { key, column, mayHaveDefault, isLeftOut } = field
-          const value = valueOf(chunk, key, valueAsSent)
+          const value = valueToSend(chunk, key, valueAsSent)
           if (mayHaveDefault && (value === undefined) !== isLeftOut) {
             throw unlikeFirstRow(count, field)
           }

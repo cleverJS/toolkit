@@ -227,25 +227,19 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const table = this.getTable()
     let qb = kysely.selectFrom(table) as SelectQueryBuilder<any, string, any>
 
-    const mappedSelect = this.#mapSelect(select)
-    if (mappedSelect === '*' || (Array.isArray(mappedSelect) && mappedSelect.includes('*'))) {
-      qb = qb.selectAll()
-    } else if (Array.isArray(mappedSelect)) {
-      for (const field of mappedSelect) {
-        MikroRepository.#validateIdentifier(field, 'select')
-      }
-      qb = qb.select(mappedSelect)
-    } else {
-      MikroRepository.#validateIdentifier(mappedSelect, 'select')
-      qb = qb.select([mappedSelect])
+    const propertyColumns = this.#columnsOfProperties()
+    const fieldMapping = this.#columnsOfFields(propertyColumns)
+    const columnOf = (field: string, context: string): string => {
+      const column = fieldMapping[field] ?? field
+      MikroRepository.#validateIdentifier(column, context)
+      return column
     }
 
-    if (sort) {
-      for (const [field, dir] of Object.entries(sort)) {
-        const mapped = this.#mapField(field)
-        MikroRepository.#validateIdentifier(mapped, 'sort')
-        qb = qb.orderBy(mapped, dir)
-      }
+    const fields = [select].flat()
+    qb = fields.includes('*') ? qb.selectAll() : qb.select(fields.map((field) => columnOf(field, 'select')))
+
+    for (const [field, dir] of Object.entries(sort ?? {})) {
+      qb = qb.orderBy(columnOf(field, 'sort'), dir)
     }
 
     if (paginator) {
@@ -259,13 +253,11 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
 
     if (condition) {
       const serializer = this.config.conditionRegistry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY)
-      const fieldMapping = this.mapper.getFieldMapping()
-      const applier = serializer.serialize(condition, fieldMapping ? { fieldMapping } : undefined)
-      qb = applier(qb)
+      qb = serializer.serialize(condition, { fieldMapping })(qb)
     }
 
     const rows = kyselyRows(kysely, qb.compile()) ?? libraryRows(() => qb.stream(), kysely.isTransaction)
-    return MikroTransactionLevel.openStream(level, rows, this.#rawRowToDomain(), options)
+    return MikroTransactionLevel.openStream(level, rows, this.#rawRowToDomain(propertyColumns), options)
   }
 
   public async bulkInsert(stream: Readable & AsyncIterable<DomainEntity>, options?: IRowStreamOptions): Promise<number> {
@@ -462,21 +454,19 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return mapping
   }
 
-  #buildDbToEntityMapping(): Record<string, string> {
-    const meta = this.em.getMetadata().get(this.config.entityClass)
-
-    // Build reverse mapping: dbColumn -> entityProperty
-    const dbToEntityMapping: Record<string, string> = {}
-    for (const prop of meta.props) {
-      const dbField = prop.fieldNames[0]
-      dbToEntityMapping[dbField] = prop.name
-    }
-
-    return dbToEntityMapping
+  #columnsOfProperties(): Record<string, string> {
+    const { props } = this.em.getMetadata().get(this.config.entityClass) as EntityMetadata
+    const columns = props.map(({ name, fieldNames }) => [name, (fieldNames as string[] | undefined)?.[0]])
+    return Object.fromEntries(columns.filter(([, column]) => column)) as Record<string, string>
   }
 
-  #rawRowToDomain(): (rawRow: unknown) => DomainEntity {
-    const dbToEntityMapping = this.#buildDbToEntityMapping()
+  #columnsOfFields(propertyColumns: Record<string, string>): Record<string, string> {
+    const renamed = Object.entries(this.mapper.getFieldMapping() ?? {}).map(([field, name]) => [field, propertyColumns[name] ?? name])
+    return { ...propertyColumns, ...(Object.fromEntries(renamed) as Record<string, string>) }
+  }
+
+  #rawRowToDomain(propertyColumns: Record<string, string>): (rawRow: unknown) => DomainEntity {
+    const dbToEntityMapping = Object.fromEntries(Object.entries(propertyColumns).map(([name, column]) => [column, name]))
 
     return (rawRow) => {
       // Convert DB row (snake_case) to entity shape (camelCase)

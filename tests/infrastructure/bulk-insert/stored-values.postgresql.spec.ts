@@ -157,7 +157,7 @@ describe('the values that bulkInsert() stores on PostgreSQL, in a time zone othe
   })
 
   describe.each(strategies)('MikroRepository with %s', (_way, strategy) => {
-    it.each([...values, ...valuesOfEntities])('%s, the same as with insert()', async (_name, rows) => {
+    it.each([...values, ...valuesOfEntities])('stores %s', async (_name, rows) => {
       const repository = library.mikro(undefined, strategy)
       const full = rows.map((row) => ({ made: MADE_AT, initial: 'given', ...row }))
 
@@ -218,7 +218,7 @@ describe('the values that bulkInsert() stores on PostgreSQL, in a time zone othe
   })
 
   describe('KnexRepository', () => {
-    it.each([...values, ...jsonTexts])('%s, the same as with insert()', async (_name, rows) => {
+    it.each([...values, ...jsonTexts])('stores %s', async (_name, rows) => {
       const inserted = await eachInserted(library.knex(), rows)
       const bulkInserted = await savedBy(() => library.knex().bulkInsert(sourceOf(copies(rows))))
 

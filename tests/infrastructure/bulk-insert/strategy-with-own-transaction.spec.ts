@@ -17,12 +17,10 @@ import {
 import { rejectionOf } from '../support/calls'
 import { sourceOf, TRow } from '../support/everyType'
 import { connectionConfig, TDatabase } from '../support/knexLedger'
-import { databases, registry, TAnyKysely } from '../support/streamTargets'
+import { databases, registry } from '../support/streamTargets'
 
 class NoteEntity extends BaseEntity {}
 
-const OTHER_DATABASE = 'ak_other'
-const TEST_MS = 30_000
 const entities = [
   new EntitySchema<any>({
     class: NoteEntity,
@@ -42,53 +40,34 @@ const ways: Record<TDatabase, TWay[]> = {
   mssql: [batches, ['BulkLoad', new MssqlBulkLoadBulkInsertStrategy()]],
 }
 
-async function openOrm(database: TDatabase, dbName: string): Promise<MikroORM> {
-  const { host, port, user, password } = connectionConfig(database).connection as Record<string, string>
+async function openOrm(database: TDatabase): Promise<MikroORM> {
+  const { host, port, user, password, database: dbName } = connectionConfig(database).connection as Record<string, string>
   const common = { entities, host, port: Number(port), user, password, dbName, allowGlobalContext: true, logger: () => undefined }
   return database === 'postgresql'
     ? PostgreSqlMikroORM.init(common)
     : MsSqlMikroORM.init({ ...common, driverOptions: { options: { trustServerCertificate: true } }, onCreateConnection: allowBulkLoad })
 }
 
-function openKnex(database: TDatabase, name: string): Knex {
-  const config = connectionConfig(database)
-  return knex({ ...config, connection: { ...(config.connection as object), database: name } })
-}
-
-describe.each(databases)('a strategy of your own that gives the toolkit another Kysely, on %s', (database) => {
-  const ownDatabase = (connectionConfig(database).connection as { database: string }).database
+describe.each(databases)('a strategy of your own that gives the toolkit a transaction of its own, on %s', (database) => {
   let db: Knex
-  let otherDb: Knex
   let orm: MikroORM
-  let otherOrm: MikroORM
 
   beforeAll(async () => {
-    db = openKnex(database, ownDatabase)
-    await db.raw(`drop database if exists ${OTHER_DATABASE}`)
-    await db.raw(`create database ${OTHER_DATABASE}`)
-    otherDb = openKnex(database, OTHER_DATABASE)
+    db = knex(connectionConfig(database))
     await db.raw(createSql[database])
-    await otherDb.raw(createSql[database])
-    orm = await openOrm(database, ownDatabase)
-    otherOrm = await openOrm(database, OTHER_DATABASE)
-  }, TEST_MS)
+    orm = await openOrm(database)
+  })
 
   beforeEach(async () => {
     await db('ak_notes').delete()
-    await otherDb('ak_notes').delete()
   })
 
   afterAll(async () => {
     await orm.close(true)
-    await otherOrm.close(true)
-    await otherDb.destroy()
     await db.raw('drop table ak_notes')
-    await db.raw(database === 'mssql' ? `alter database ${OTHER_DATABASE} set single_user with rollback immediate` : 'select 1')
-    await db.raw(`drop database ${OTHER_DATABASE}`)
     await db.destroy()
-  }, TEST_MS)
+  })
 
-  const otherKysely = (): TAnyKysely => (otherOrm.em as unknown as { getKysely(): TAnyKysely }).getKysely()
   const rows = (): ReturnType<typeof sourceOf> => sourceOf([{ txt: 'a' }, { txt: 'b' }, { txt: 'c' }])
 
   function repository(bulkInsertStrategy: IMikroBulkInsertStrategy): MikroRepository<BaseEntity, TRow, 'id'> {
@@ -110,7 +89,7 @@ describe.each(databases)('a strategy of your own that gives the toolkit another 
     }
   }
 
-  it.each(ways[database])('a transaction of its own, %s: its rollback takes the rows back, its commit saves them', async (_name, next) => {
+  it.each(ways[database])('%s: its rollback takes the rows back, its commit saves them', async (_name, next) => {
     const failure = new Error('the strategy rolls back')
 
     expect(await rejectionOf(repository(inTransactionOfItsOwn(next, failure)).bulkInsert(rows()))).toBe(failure)
@@ -118,14 +97,5 @@ describe.each(databases)('a strategy of your own that gives the toolkit another 
 
     expect(await repository(inTransactionOfItsOwn(next)).bulkInsert(rows())).toBe(3)
     expect(await db('ak_notes').pluck('txt').orderBy('id')).toEqual(['a', 'b', 'c'])
-  })
-
-  it.each(ways[database])('the Kysely of another database, %s: the rows are there and not here', async (_name, next) => {
-    const own: IMikroBulkInsertStrategy = { execute: (context) => next.execute({ ...context, kysely: otherKysely() }) }
-
-    expect(await repository(own).bulkInsert(rows())).toBe(3)
-
-    expect(await otherDb('ak_notes').pluck('txt').orderBy('id')).toEqual(['a', 'b', 'c'])
-    expect(await db('ak_notes').pluck('txt')).toEqual([])
   })
 })

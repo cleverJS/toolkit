@@ -3,7 +3,7 @@ import { Readable, Transform, Writable } from 'stream'
 import { pipeline } from 'stream/promises'
 
 import { hasOptionalPeer, loadOptionalPeer } from './optionalPeer'
-import { assertNoSqlFragment } from './sqlFragment'
+import { TValueAsSent, valueToSend } from './sqlFragment'
 import { TableCache } from './TableCache'
 
 /**
@@ -52,7 +52,7 @@ interface ICopyRows {
   objectToDBmapping: Record<string, string>
   rows: Readable
   session: IPgSession
-  valueAsSent?: (field: string, value: unknown) => unknown
+  valueAsSent?: TValueAsSent
 }
 
 let cachedCopyFrom: typeof pgCopyFrom | undefined
@@ -129,9 +129,7 @@ export async function copyRows({ table, columns, objectToDBmapping, rows, sessio
   const { prepareValue } = loadOptionalPeer('pg', FEATURE, requirePg)
   const copy = copyFrom()(buildCopyFromStdinSql(table, Object.values(objectToDBmapping)))
   const fieldOf = (row: TRow, { key, isJson, missing }: IField): string => {
-    const given = Object.hasOwn(row, key) ? row[key] : undefined
-    assertNoSqlFragment(key, given)
-    const value = valueAsSent ? valueAsSent(key, given) : given
+    const value = valueToSend(row, key, valueAsSent)
     if (value === undefined) {
       return missing
     }

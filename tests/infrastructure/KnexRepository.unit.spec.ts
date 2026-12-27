@@ -1,5 +1,5 @@
 import { AdapterType, ConditionAdapterRegistry, ConditionBuilder, KnexConditionAdapter } from '@cleverjs/condition-builder'
-import { Knex } from 'knex'
+import knexOf, { Knex } from 'knex'
 import { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 
@@ -230,6 +230,59 @@ describe('KnexRepository (unit, scripted DB responses)', () => {
       const repository = createRepository(knex)
 
       await expect(repository.insert({ txt: 'a' })).rejects.toThrow(/not found on re-fetch/)
+    })
+  })
+
+  describe('the writes of a real Knex', () => {
+    function connectionless(client: string, answers: unknown[]): { db: Knex; sent: string[]; warnings: string[] } {
+      const sent: string[] = []
+      const warnings: string[] = []
+      const db = knexOf({ client, log: { warn: (message: string) => warnings.push(message) } })
+      Object.assign(db.client as object, {
+        acquireConnection: () => Promise.resolve({}),
+        releaseConnection: () => Promise.resolve(),
+        _query: (_connection: unknown, query: { sql: string }) => {
+          sent.push(query.sql)
+          return Promise.resolve({ ...query, response: answers.shift() })
+        },
+      })
+      return { db, sent, warnings }
+    }
+
+    async function write(repository: KnexRepository<Row, Row>): Promise<void> {
+      await repository.insert({ id: 7, txt: 'a' })
+      await repository.updateById(7, { txt: 'b' })
+      await repository.insertMany([{ txt: 'c' }, { txt: 'd' }])
+    }
+
+    it.each(['mysql', 'mysql2'])('do not ask %s for the written row, about which Knex would warn each time', async (client) => {
+      const row = { id: 7, txt: 'a' }
+      const { db, sent, warnings } = connectionless(client, [[{ insertId: 7 }], [[row]], [[row]], [{ affectedRows: 1 }], [[row]], [{ insertId: 8 }]])
+
+      await write(createRepository(db))
+
+      expect(warnings).toEqual([])
+      expect(sent.filter((text) => !text.startsWith('select'))).toEqual([
+        'insert into `fake_table` (`id`, `txt`) values (?, ?)',
+        'update `fake_table` set `txt` = ? where `id` = ?',
+        'insert into `fake_table` (`txt`) values (?), (?)',
+      ])
+    })
+
+    it('ask MariaDB for it, which returns an inserted row', async () => {
+      const { db, sent } = connectionless('mariadb', [[[{ id: 7, txt: 'made by the database' }]]])
+
+      expect(await createRepository(db).insert({ txt: 'a' })).toEqual({ id: 7, txt: 'made by the database' })
+      expect(sent).toEqual(['insert into `fake_table` (`txt`) values (?) returning *'])
+    })
+
+    it('ask PostgreSQL for it', async () => {
+      const written = { command: 'INSERT', rows: [{ id: 7, txt: 'a' }] }
+      const { db, sent } = connectionless('pg', [written, { ...written, command: 'SELECT' }, written, written])
+
+      await write(createRepository(db))
+
+      expect(sent.filter((text) => !text.startsWith('select'))).toEqual(Array(3).fill(expect.stringMatching(/ returning \*$/)))
     })
   })
 
