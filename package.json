@@ -1,7 +1,7 @@
 {
   "name": "@cleverjs/toolkit",
   "version": "4.1.0",
-  "description": "TypeScript toolkit with utilities, helpers, and MikroORM repository patterns for building applications",
+  "description": "Repositories, transactions, streams and bulk inserts for TypeScript services on Knex or MikroORM, with PostgreSQL and SQL Server",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
   "scripts": {
@@ -70,7 +70,10 @@
   "files": [
     "dist/**/*",
     "src/**/*",
+    "docs/*.md",
+    "docs/adr/*.md",
     "README.md",
+    "CHANGELOG.md",
     "AGENTS_INSTRUCTION.md"
   ],
   "publishConfig": {

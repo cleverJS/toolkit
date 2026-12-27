@@ -35,7 +35,7 @@ An answer of the toolkit about the data does not count, for example "not found" 
 
 The rule is the same for MikroORM and Knex, and for PostgreSQL and SQL Server. Spring works the same way: it rolls back and throws `UnexpectedRollbackException`, so that the outer caller learns of it.
 
-The README has the exact list of errors that count, under "Which errors make a transaction rollback-only".
+The exact list of errors that count is in [Transactions](../transactions.md#which-errors-make-a-transaction-rollback-only).
 
 ## Alternatives considered
 
@@ -48,7 +48,7 @@ The README has the exact list of errors that count, under "Which errors make a t
 
 - When every call is awaited and all errors of raw queries leave the callback, `await scope.transaction()` without an error means that its repository work is saved, except the work of a nested transaction that failed and was caught, and a call that was refused and whose error was caught (ADR 0004).
 - An error means that nothing was saved, with three exceptions. The connection can be lost during the commit itself. With MikroORM on SQL Server, a parallel call can be saved outside a transaction that the server has ended. And so can a raw query that is sent after such an error was caught.
-- **It was a breaking change.** Code that caught a repository error in a transaction and went on now fails. The README shows how to find such places, under "Migrating from 3.x to 4.0".
+- **It was a breaking change.** Code that caught a repository error in a transaction and went on now fails. [Upgrading to 4.0](../upgrading-to-4.0.md) shows how to find such places.
 - An error handler that looks for a class or a code of the database must also look into `cause`.
-- **Queries sent through `scope.getConnection()` are not covered.** They go through MikroORM or Knex directly, so the toolkit does not see their errors. When the code catches such an error, the table above applies again. Do not catch it inside the transaction. The README lists all such cases under "What rollback-only does not cover".
+- **Queries sent through `scope.getConnection()` are not covered.** They go through MikroORM or Knex directly, so the toolkit does not see their errors. When the code catches such an error, the table above applies again. Do not catch it inside the transaction. All such cases are in [What rollback-only does not cover](../transactions.md#what-rollback-only-does-not-cover).
 - Each nested transaction costs a savepoint. Use it where an error is expected, not around every call.

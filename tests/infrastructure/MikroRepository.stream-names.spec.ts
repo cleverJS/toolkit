@@ -139,7 +139,7 @@ describe.each(databases)('the names that MikroRepository.stream() takes and give
     expect(() => plain().stream({ sort: { 'id; drop': 'asc' } as never })).toThrow('Invalid sort field name')
   })
 
-  it('the MikroFieldMapper of the README: findAll() and stream() read back what insert() saved, by domain names', async () => {
+  it('the MikroFieldMapper of docs/repositories.md: findAll() and stream() read back what insert() saved, by domain names', async () => {
     const payload = { condition: ConditionBuilder.create({ isActive: true }).build(), sort: { createdAt: 'asc', id: 'asc' } as const }
 
     expect(await renamed().findAll(payload)).toMatchObject([

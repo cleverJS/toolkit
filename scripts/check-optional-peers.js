@@ -25,7 +25,7 @@ const OPTIONAL_PEERS = ['@mikro-orm/core', 'knex', 'kysely', 'pg', 'pg-copy-stre
 /**
  * Peers each entry is allowed to hard-require at load time. Everything else must stay
  * deferred to the code path that uses it. Adding a name here is a deliberate decision to
- * make that peer mandatory for that entry — document it in the README's peer table too.
+ * make that peer mandatory for that entry — document it in docs/installation.md too.
  */
 const MATRIX = {
   'index.js': [],

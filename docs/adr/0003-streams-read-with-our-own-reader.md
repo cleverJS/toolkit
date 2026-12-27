@@ -51,7 +51,7 @@ A network delay costs time per round trip. The libraries need only one on SQL Se
 - **`pg-query-stream` or `pg-cursor` on PostgreSQL.** This is what both libraries use. When the session is lost, `pg-cursor` waits for ever and the connection does not come back (node-postgres issue 2468). `statement_timeout` also counts the time of the reader.
 - **A T-SQL cursor (`fetch next`) for MikroORM on SQL Server.** We built it first. Its `fetch` returns one row, so 200,000 rows took 2.7 seconds.
 - **A block cursor of the type "static".** It would show one moment. But the server copies the whole result into `tempdb` before the first row: that took 0.34 seconds for 200,000 short rows, and grows with the result. We chose the fast first row.
-- **Reading page by page with `OFFSET` or by the last key.** Each page is a query of its own. The README describes it under "Read a very large result", for reads that take many minutes.
+- **Reading page by page with `OFFSET` or by the last key.** Each page is a query of its own. [Read a very large result](../streams.md#read-a-very-large-result) describes it, for reads that take many minutes.
 - **No idle limit.** Neither database ends such a session by default. One forgotten stream would take one connection of the pool until the service restarts.
 
 ## Consequences

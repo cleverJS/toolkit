@@ -175,9 +175,9 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     // where knex resolves update() with the affected-row count) or the row was
     // deleted between the SELECT above and this UPDATE. Re-fetch by primary
     // key to distinguish the two. Note: the count alone can't tell (MySQL
-    // reports 0 affected rows for a no-op update of identical values). Run
-    // updateOne inside scope.transaction() if the race itself must be
-    // prevented rather than detected.
+    // reports 0 affected rows for a no-op update of identical values).
+    // A transaction at the default isolation level does not prevent the race,
+    // because the SELECT takes no lock on the row.
     const rows = await this.#sendAfterWrite(this.knex(this.config.table).select('*').where(primaryCondition))
     if (!rows.length) {
       throw new Error('Entity to update was deleted concurrently')

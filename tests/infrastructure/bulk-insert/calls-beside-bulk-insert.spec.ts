@@ -400,7 +400,7 @@ describe.each(targets)('other calls of a transaction from the call of bulkInsert
   )
 })
 
-describe.each(targets)('the examples of the README for reading and writing at the same time, %s on %s', (library, database) => {
+describe.each(targets)('the examples of docs/bulk-insert.md for reading and writing at the same time, %s on %s', (library, database) => {
   let server: IServer
   let target: IStreamTarget
 

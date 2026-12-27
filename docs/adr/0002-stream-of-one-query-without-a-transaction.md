@@ -20,14 +20,14 @@ At first we believed that this transaction was needed, and compared ways to let 
 
 We looked through our services for a read that really needs this, and found one. It exports a report from tables with row level security. The database learns who the user is from `SET LOCAL`, and that setting lasts only as long as the transaction. The service reads the rows in the transaction, writes them to a file, and sends the file afterwards.
 
-**A report whose parts must agree is collected first and sent afterwards.** A transaction reads all parts into a file, or into memory when the report is small. It needs an isolation level that shows one moment: `repeatable read` on PostgreSQL, `serializable` on SQL Server. The file is sent after the transaction has ended. The toolkit has no code for this. The README has the recipe under "Stream the rows of a complex read".
+**A report whose parts must agree is collected first and sent afterwards.** A transaction reads all parts into a file, or into memory when the report is small. It needs an isolation level that shows one moment: `repeatable read` on PostgreSQL, `serializable` on SQL Server. The file is sent after the transaction has ended. The toolkit has no code for this. The recipe is in [Write a report whose parts agree](../streams.md#write-a-report-whose-parts-agree).
 
 ## Alternatives considered
 
 - **A second method, `streamTransaction()`.** It would have kept the transaction open until the consumer had taken the last row. Two public transaction methods are harder to explain, and the client would still decide how long a transaction lives.
 - **`transaction()` that notices a returned stream and stays open for it.** Two designers proposed it independently, and a prototype passed its tests. But it changes what every caller relies on: `await scope.transaction()` would no longer mean that the data is committed.
 - **Sending the HTTP answer inside the callback.** It works without any new code. But it mixes the layers and keeps a transaction with several statements open for the time of the download.
-- **Reading page by page.** Each page is a query of its own, so rows can be missed or come twice when the data changes in between. It stays the right way when a read takes many minutes or must go on after a restart. The README describes it under "Read a very large result".
+- **Reading page by page.** Each page is a query of its own, so rows can be missed or come twice when the data changes in between. It stays the right way when a read takes many minutes or must go on after a restart. See [Read a very large result](../streams.md#read-a-very-large-result).
 
 ## Consequences
 

@@ -29,7 +29,7 @@ The reason is what a transaction is for. It prepares data, and a stream is a rea
 
 **A `bulkInsert()` has the idle limit of a stream:** when its source gives no row for 5 minutes, it fails with `ERR_STREAM_IDLE`. The toolkit cannot refuse every call of a source, for example a raw query. The limit ends these waits too, whatever their cause. With Knex on SQL Server the request timeout of the driver often ends the load before that. It counts the whole load, 15 seconds by default.
 
-**The toolkit never takes a second connection by itself.** Code that has to read and write at the same time opens the stream before the transaction. The README shows this under "Read and write at the same time".
+**The toolkit never takes a second connection by itself.** Code that has to read and write at the same time opens the stream before the transaction. [Read and write at the same time](../bulk-insert.md#read-and-write-at-the-same-time) shows how.
 
 **A stream that is stopped early ends its query.** The next call and the commit wait until the server has answered that the query is over. With a cursor the toolkit closes the cursor. With Knex on SQL Server it cancels the request.
 
@@ -50,8 +50,8 @@ The reason is what a transaction is for. It prepares data, and a stream is a rea
 ## Consequences
 
 - The loop "read a row, update something" does not work with a stream of the same transaction. Read the rows into an array first, read them in parts, or use one statement such as `UPDATE … FROM`.
-- **Code that made such calls with short results now gets an error.** So does a call in parallel with a `bulkInsert()`. With Knex on PostgreSQL it worked with any size, because the driver let it wait for the end of the load. With MikroORM it worked too, because the rows went in batches. The README names this under "Upgrading from 4.0 to 4.1".
+- **Code that made such calls with short results now gets an error.** So does a call in parallel with a `bulkInsert()`. With Knex on PostgreSQL it worked with any size, because the driver let it wait for the end of the load. With MikroORM it worked too, because the rows went in batches. The [changelog](../../CHANGELOG.md) names this for 4.1.0.
 - **Beside a stream, raw queries are refused only with Knex on SQL Server,** where the toolkit sends them itself (ADR 0005). Elsewhere it does not see them. They run between the rows, and one that fails on PostgreSQL aborts the whole transaction.
 - `break` costs one short answer of the server. The size of the result no longer matters, except for `knex.raw()` on SQL Server.
 - **A service can see a difference:** an error in rows that the database has not computed yet no longer rolls the transaction back.
-- With XACT_ABORT ON, cancelling a request can end the whole transaction on SQL Server. For a query made with the query builder of Knex, the toolkit switches the setting off for that one request. The setting is still not supported, see the README under "SQL Server: keep XACT_ABORT OFF".
+- With XACT_ABORT ON, cancelling a request can end the whole transaction on SQL Server. For a query made with the query builder of Knex, the toolkit switches the setting off for that one request. The setting is still not supported, see [Keep XACT_ABORT off](../transactions.md#keep-xact_abort-off).

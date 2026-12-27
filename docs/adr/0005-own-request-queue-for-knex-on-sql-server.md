@@ -18,7 +18,7 @@ Knex has a second problem here. When a request is still running, Knex refuses to
 
 **A transaction always ends before its connection goes back to the pool.** When the callback returns, the requests that run or wait are finished and then committed. An open stream is ended instead (ADR 0004). When one of these requests fails, ADR 0001 applies. When the callback throws, the running request is cancelled and the waiting ones are refused. A request that comes after the end, or after the connection was lost, is refused with an error whose text says that it was not sent.
 
-PostgreSQL does not need this, because its driver keeps a queue for each connection. MikroORM does not use Knex and does not have this list. What parallel calls do there is in the README, under "Rules for code inside a transaction".
+PostgreSQL does not need this, because its driver keeps a queue for each connection. MikroORM does not use Knex and does not have this list. What parallel calls do there is in [Rules inside a transaction](../transactions.md#rules-inside-a-transaction).
 
 ## Alternatives considered
 
