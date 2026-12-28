@@ -36,8 +36,10 @@ The stream you pass is called the **source** on this page. The insert reads it o
 
 Use `bulkInsert()` to load many rows into one table. Use something else in these cases:
 
-- **You need the saved rows or their new ids:** `insertMany()`, because `bulkInsert()` returns only a number.
-- **The logic of a MikroORM entity must run,** such as `onCreate` or a custom type that encrypts: `insertMany()`.
+- **You need the saved rows or their new ids:** [`insertMany()`](repositories.md#insert-many-rows), because `bulkInsert()` returns only a number.
+- **You have fewer than about 10,000 rows, and they are in memory already:** `insertMany()`. It is simpler, and the difference in time is small. It keeps all rows in memory, so do not use it for a file of any size. We measured 1,000,000 rows with 5 columns on PostgreSQL: 10 s with `insertMany()`, and 1.9 s with `bulkInsert()`.
+- **A custom type of a MikroORM entity must run,** for example one that encrypts: `insertMany()`.
+- **`onCreate` of a MikroORM entity must run:** `insert()` for each row, in one transaction. `insertMany()` does not run `onCreate`. A column that `onCreate` would fill stays `NULL`, without an error when the column allows it.
 - **The rows are in the same database already:** one SQL statement, `INSERT … SELECT`.
 
 Both repositories use the fast way by default. Where it is not available, the rows go in **batches**: one `INSERT` for up to 1000 rows, then the next one. The difference is large, above all on SQL Server. These times were measured with `MikroRepository`, for 200,000 rows with 5 columns:
@@ -311,7 +313,8 @@ This section is about batches and `insertMany()`. `COPY` and `BulkLoad` have no 
 A database limits the parameters of one statement, and each value of a row is one parameter. The limit is 65,535 on PostgreSQL and MySQL, and about 2,100 on SQL Server. SQL Server also takes at most 1,000 rows in one `INSERT`.
 
 - **The batches stay under the limit by themselves,** also when you set a larger `batchSize`. On SQL Server, one statement gets at most 500 values, for example 100 rows with 5 columns. Larger statements are slower there: with 2,000 values, each row took almost twice as long in a measurement.
-- **`KnexRepository.insertMany()` on SQL Server** splits a large insert into several statements in one transaction. So all rows are saved, or none. On other databases it sends one statement, and the database rejects it above the limit.
+- **`insertMany()` stays under the limit too.** It sends at most 1,000 rows in one statement, or the [`batchSize`](repositories.md#insert-many-rows) that you give. When the database takes less, the toolkit sends less. All statements of one call run in one transaction, so a call that you await saves all rows, or none.
+- **`MikroRepository.insertMany()` has no limit of values,** because MikroORM writes the values into the text of the statement. The limit of 1,000 rows on SQL Server holds.
 - **A long `$in` list is not split.** On SQL Server, a query of `KnexRepository` or `MikroRepository.stream()` fails above about 2,090 values.
 
 ### Tables with a trigger on SQL Server

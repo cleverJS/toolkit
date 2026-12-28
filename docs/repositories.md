@@ -227,7 +227,7 @@ An error of the database reaches the caller unchanged. The functions in [databas
 | Method | Returns |
 |---|---|
 | `insert(data)` | the saved domain object, with its generated key |
-| `insertMany(items)` | an array that depends on the library, see [below](#what-insertmany-returns). `[]` for no items |
+| `insertMany(items, { batchSize }?)` | an array that depends on the library, see [below](#insert-many-rows). `[]` for no items |
 | `bulkInsert(stream)` | the number of rows, see [bulk insert](bulk-insert.md) |
 | `updateOne(condition, data)` | the updated domain object. Throws unless exactly one row matches |
 | `updateById(id, data)` | the same as `updateOne()` |
@@ -236,6 +236,22 @@ An error of the database reaches the caller unchanged. The functions in [databas
 | `deleteById(id)` | `0` or `1` |
 
 The number of rows and values that one insert takes is limited, and SQL Server tables with triggers need attention. See [How many rows one INSERT takes](bulk-insert.md#how-many-rows-one-insert-takes).
+
+### Insert many rows
+
+`insertMany()` sends up to 1,000 rows in one `INSERT`. With `batchSize` you choose another number:
+
+```typescript
+await products.insertMany(items)
+await products.insertMany(items, { batchSize: 200 })
+```
+
+- **All rows are saved, or none.** When the rows need more than one `INSERT`, all of them run in one transaction. That is the open transaction of the scope, or one that `insertMany()` opens for itself.
+- **Await the call,** or the rule above does not hold. If the callback of `scope.transaction()` returns while the call still has statements to send, the transaction can commit with only a part of the rows. `scope.transaction()` then reports no error, only the call itself does. See [Unfinished calls](transactions.md#unfinished-calls-with-knex).
+- **The toolkit lowers `batchSize` to what the database takes** in one statement. See [How many rows one INSERT takes](bulk-insert.md#how-many-rows-one-insert-takes).
+- **MikroORM can cut further.** Its own `batchSize`, in the configuration of MikroORM, is 300 by default. So 1,000 rows go in four statements, in the same transaction. Raise it there if you want larger statements. This does not hold for a mapper of your own that returns plain objects in place of entities: MikroORM does not cut those.
+- **A `batchSize` that is not a positive integer throws,** and nothing is sent.
+- **From about 10,000 rows, use [`bulkInsert()`](bulk-insert.md#when-to-use-it),** unless you need the new ids. It is faster, and it does not keep all rows in memory.
 
 ### Update one row
 
@@ -307,10 +323,50 @@ The type in `<...>` is not checked against the database, so give it the names th
 
 ### What `insertMany()` returns
 
-- **`KnexRepository`** returns the saved rows, with column names. On MySQL it returns an array with one generated id instead.
-- **`MikroRepository`** returns the primary keys, one for each item.
+- **`KnexRepository`** returns the saved rows, with column names. **On SQL Server they can stand in another order than the items.** Each row has its own id, so find the row of an item by a field, and not by its position. On MySQL, the array has one generated id for each `INSERT` that was sent, and not one for each row.
+- **`MikroRepository`** returns the primary keys, one for each item, in the order of the items. They are plain values, as `insert()` gives them in the domain object. There are two differences: a `bigint` key is a text, and a composite key is an object with property names. You can pass both to `findById()`. This holds for a mapper that returns entities, as both mappers of the toolkit do. With plain objects, a composite key is an array, and `findById()` refuses it.
 
 Name the type yourself: `insertMany<UserRow[]>(items)` with Knex, `insertMany<number[]>(items)` with MikroORM. It is not checked either.
+
+### Ids of `insertMany()` with MikroORM on SQL Server
+
+`ids[5]` is the id of `items[5]`, so you can save the children of an item with it. **This holds for `MikroRepository.insertMany()` from version 4.1.** MikroORM alone, and the toolkit before 4.1, can give an id to the wrong row on SQL Server, see [below](#flush-and-eminsertmany-of-mikroorm-on-sql-server).
+
+The toolkit adds a number to each row and gets the number back beside the new id. An `INSERT` cannot return such a number, but a `MERGE` can. So you see `merge into` in the log of the database, and this statement only inserts. [ADR 0007](adr/0007-row-numbers-for-insert-many-on-sql-server.md) explains why we do it this way.
+
+- **It takes a little more time:** 300 rows took about 50 ms, and 35 ms without the numbers.
+- **In a few cases the rows go one by one,** each in an `INSERT` of its own, in the same transaction. The ids are right, but 300 rows take 1 to 2.5 s. This happens when the toolkit cannot add the number: a value is a sub-select, such as `raw('select …')`, a custom type puts SQL around its value, or SQL Server refuses the `MERGE`. It refuses it for a value such as `raw('next value for …')`, and for a table with a rule (`CREATE RULE`) on a column. Other fragments, such as `raw('getdate()')`, went in one statement in our tests.
+- **An id that you give yourself needs no number.** When every item has its key, for example from `randomUUID()`, the insert goes as fast as before.
+- **Do not use the ids as the order of the items.** SQL Server does not promise that they rise in this order, and in a table that is stored by another column than its id they do not. In ordinary tables they did in our tests, with one exception: some items lack a field whose column has a default in the database. Those items go in a statement of their own, so that they get the default, and their ids come before or after all the others. In a view, a synonym or a table of another database, every missing field does this. If you need the order, give every item the same fields, or sort by a column of your own. Mind that `null` stores `NULL` there, and not the default.
+- **A view with an `INSTEAD OF INSERT` trigger gives no ids.** The database returns `0` for each row. Insert into the table behind the view if you need them.
+
+### `flush()` and `em.insertMany()` of MikroORM on SQL Server
+
+> [!WARNING]
+> The toolkit cannot cure these two. When you save entities on SQL Server through the `EntityManager` of MikroORM, new rows can get wrong ids without an error.
+
+MikroORM sends many rows in one `INSERT` and gives the first returned id to the first row, the second id to the second row, and so on. SQL Server does not promise this order. This is no setting of the server: [the documentation of SQL Server](https://learn.microsoft.com/en-us/sql/t-sql/queries/output-clause-transact-sql) says that it "doesn't guarantee the order in which rows are processed and returned". It can happen in every table whose id the database makes. We saw it from about 150 rows in one call, and in some tables from 50. That is a measurement and not a limit. PostgreSQL never did it in our tests.
+
+The result is wrong data, and no error:
+
+- **`flush()` saves children under the wrong parent.** The entities also hold the id of another row.
+- **A column that the database fills,** such as a default, can hold the value of another row in the entity.
+- **`em.insertMany()` returns the ids in the wrong order.**
+
+You can do two things:
+
+- **Set `useBatchInserts: false` in the configuration of MikroORM, only for the connection to SQL Server.** MikroORM then sends each row in an `INSERT` of its own. That is slower: 300 orders with one line each took about 2 s, and less than 0.1 s before. PostgreSQL does not need the setting. It does not help `em.insertMany(Order, items)` with plain objects.
+- **Give the id in the service,** for example with `randomUUID()` for a `uuid` key. Children then get the right parent, also with `em.insertMany()`. Only the columns that the database fills can still be wrong in the entities. Read these rows again if you need such a column.
+
+Or save the parents with `insertMany()` of the repository, and the children with the ids that it returns.
+
+**Check the data that is already saved,** if a service saved many new rows at once on SQL Server, with `flush()`, `em.insertMany()` or an older version of the toolkit. Look for a value that both the parent and the child hold, such as an order number, and count the rows where it differs:
+
+```sql
+select count(*) from order_lines l join orders o on o.id = l.order_id where l.order_number <> o.order_number
+```
+
+If they share no value, compare a sample with the source of the data, such as the imported file.
 
 ## Conditions, sort and select
 

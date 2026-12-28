@@ -8,8 +8,8 @@ import { PropertySchema } from '../utils/types/types'
 
 import { IBulkInsertStrategy, resolveBulkInsertStrategy } from './bulk-insert'
 import { insertFrom } from './bulk-insert/shared/insertFrom'
-import { maxRowsPerInsert, MSSQL_LIMITS } from './bulk-insert/shared/insertLimits'
-import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
+import { assertBatchSize, DEFAULT_BATCH_SIZE, fitsOneInsert, maxRowsPerInsert } from './bulk-insert/shared/insertLimits'
+import { IInsertManyOptions, IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { knexDialectOf } from './knexDialect'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
@@ -206,7 +206,11 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     return this.#send(qb)
   }
 
-  public async insertMany<R = unknown[]>(items: Omit<DomainEntity, TPrimaryKey>[]): Promise<R> {
+  public async insertMany<R = unknown[]>(
+    items: Omit<DomainEntity, TPrimaryKey>[],
+    { batchSize = DEFAULT_BATCH_SIZE }: IInsertManyOptions = {}
+  ): Promise<R> {
+    assertBatchSize(batchSize)
     if (!items.length) {
       return [] as R
     }
@@ -216,7 +220,8 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
       : items
     const entities = processed.map((i) => this.mapper.toEntity(i as DomainEntity) as Record<string, unknown>)
     const insert = this.#returningRows(this.knex(this.config.table).insert(entities))
-    const result: unknown = await (this.#fitsOneStatement(insert, entities.length) ? this.#send(insert) : this.#insertInParts(entities))
+    const fits = this.#fitsOneStatement(insert, entities.length, batchSize)
+    const result: unknown = await (fits ? this.#send(insert) : this.#insertInParts(entities, batchSize))
 
     return result as R
   }
@@ -281,24 +286,21 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     return this.#isMysqlDialect() ? write : write.returning('*')
   }
 
-  #fitsOneStatement(insert: Knex.QueryBuilder, rows: number): boolean {
-    if (knexDialectOf(this.knex) !== 'mssql') {
-      return true
-    }
-    return rows <= MSSQL_LIMITS.rows && insert.toSQL().bindings.length <= MSSQL_LIMITS.parameters
+  #fitsOneStatement(insert: Knex.QueryBuilder, rows: number, batchSize: number): boolean {
+    return rows <= batchSize && fitsOneInsert(knexDialectOf(this.knex), rows, insert.toSQL().bindings.length)
   }
 
-  #insertInParts(entities: Record<string, unknown>[]): Promise<unknown> {
-    const send = (): Promise<unknown> => this.#sendParts(entities)
+  #insertInParts(entities: Record<string, unknown>[], batchSize: number): Promise<unknown> {
+    const send = (): Promise<unknown> => this.#sendParts(entities, batchSize)
     return this.scope.isInTransaction() ? send() : this.scope.transaction(send)
   }
 
-  async #sendParts(entities: Record<string, unknown>[]): Promise<unknown> {
+  async #sendParts(entities: Record<string, unknown>[], batchSize: number): Promise<unknown> {
     const level = await this.#admitCall()
-    const columns = new Set(entities.flatMap((entity) => Object.keys(entity)))
-    const partSize = maxRowsPerInsert('mssql', columns.size)
-    return KnexTransactionLevel.reportingFailure(level, () => {
-      const insert = this.knex.batchInsert(this.config.table, entities, partSize).returning('*')
+    const partSize = Math.min(batchSize, maxRowsPerInsert(knexDialectOf(this.knex), countColumns(entities)))
+    return KnexTransactionLevel.reportingFailure<unknown>(level, () => {
+      const rows = this.knex.batchInsert(this.config.table, entities, partSize)
+      const insert = this.#isMysqlDialect() ? rows : rows.returning('*')
       return level ? insert.transacting(this.knex as Knex.Transaction) : insert
     })
   }
@@ -433,6 +435,14 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
 
     return mapping
   }
+}
+
+function countColumns(entities: Record<string, unknown>[]): number {
+  const columns = new Set<string>()
+  for (const entity of entities) {
+    Object.keys(entity).forEach((column) => columns.add(column))
+  }
+  return columns.size
 }
 
 /**

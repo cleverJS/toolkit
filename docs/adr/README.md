@@ -12,6 +12,7 @@ Each file here (an ADR, architecture decision record) explains one decision abou
 | [0004](0004-early-stop-ends-the-query.md) | While a stream or a `bulkInsert()` runs, a transaction refuses every other call, and a stream that is stopped early ends its query |
 | [0005](0005-own-request-queue-for-knex-on-sql-server.md) | A Knex transaction on SQL Server sends its requests through a queue of its own |
 | [0006](0006-bulk-insert-writes-ready-rows.md) | `bulkInsert()` writes rows that are ready, with `COPY` or `BulkLoad`, and runs nothing of an ORM entity |
+| [0007](0007-row-numbers-for-insert-many-on-sql-server.md) | `insertMany()` of `MikroRepository` numbers its rows on SQL Server, because MikroORM gives the new ids to the wrong rows there |
 
 ## Conventions
 

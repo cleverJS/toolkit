@@ -9,6 +9,7 @@ import {
   EntityRepository,
   FilterQuery,
   FromEntityType,
+  isRaw,
   Primary,
   Reference,
   Utils,
@@ -26,7 +27,9 @@ import { PropertySchema } from '../utils/types/types'
 import { detectKyselyDialect, IMikroBulkInsertStrategy, resolveMikroBulkInsertStrategy } from './bulk-insert/mikro'
 import { valueAsSentBy } from './bulk-insert/mikro/valueAsSentBy'
 import { insertFrom } from './bulk-insert/shared/insertFrom'
-import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
+import { assertBatchSize, DEFAULT_BATCH_SIZE, MSSQL_LIMITS } from './bulk-insert/shared/insertLimits'
+import { withRowNumbers } from './insert/withRowNumbers'
+import { IInsertManyOptions, IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
 import { MikroTransactionLevel } from './scope/MikroTransactionLevel'
@@ -194,7 +197,11 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return this.#inOwnFork((repository) => repository.nativeUpdate(filter, cleanedEntity))
   }
 
-  public async insertMany<R = PrimaryKey[]>(items: Omit<DomainEntity, TPrimaryKey>[]): Promise<R> {
+  public async insertMany<R = PrimaryKey[]>(
+    items: Omit<DomainEntity, TPrimaryKey>[],
+    { batchSize = DEFAULT_BATCH_SIZE }: IInsertManyOptions = {}
+  ): Promise<R> {
+    assertBatchSize(batchSize)
     if (!items.length) {
       return [] as R
     }
@@ -202,17 +209,16 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const processed = this.config.hooks?.beforeInsert
       ? items.map((i) => this.config.hooks!.beforeInsert!(i as DomainEntity) as Omit<DomainEntity, TPrimaryKey>)
       : items
-    // MikroORM's insertMany() requires MikroEntity[] or RequiredEntityData[], but our mapper returns Partial<EntityDTO>[]
-    // We use type assertion because at runtime the mapper provides the correct structure
-    const nextEntities = await this.#inOwnFork((repository, em) =>
-      repository.insertMany(processed.map((i) => this.mapper.toEntity(this.#withOwnReferences(em, i as DomainEntity))))
-    )
+    const keys = await this.#inOwnFork((_repository, em) => {
+      const rows = processed.map((i) => this.mapper.toEntity(this.#withOwnReferences(em, i as DomainEntity)))
+      const usesOutput = em.getPlatform().usesOutputStatement()
+      const own = usesOutput && !this.#haveKeys(rows) ? withRowNumbers(em) : em
+      const partSize = usesOutput ? Math.min(batchSize, MSSQL_LIMITS.rows) : batchSize
+      const send = (sender: EntityManager): Promise<PrimaryKey[]> => this.#sendParts(sender, rows, partSize)
+      return rows.length > 1 && !this.scope.isInTransaction() ? own.transactional(send, { clear: true }) : send(own)
+    })
 
-    if (!nextEntities.length) {
-      return [] as R
-    }
-
-    return nextEntities as R
+    return keys as R
   }
 
   public stream<R>(payload: IFindAllWithSelect, options?: IRowStreamOptions): Readable & AsyncIterable<R> {
@@ -389,6 +395,38 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       MikroTransactionLevel.of(em)?.adopt(em)
     }
     return result
+  }
+
+  async #sendParts(em: EntityManager, rows: DBEntity[], partSize: number): Promise<PrimaryKey[]> {
+    const level = MikroTransactionLevel.of(em)
+    const keys: PrimaryKey[] = []
+    for (let from = 0; from < rows.length; from += partSize) {
+      const part = rows.slice(from, from + partSize)
+      const send = (): Promise<unknown[]> => em.getRepository(this.config.entityClass).insertMany(part)
+      const sent = await (from > 0 ? MikroTransactionLevel.reportingFailure(level, send) : send())
+      for (const [index, key] of sent.entries()) {
+        const row = part.at(index)
+        keys.push((Utils.isEntity<DBEntity>(row) ? this.#keyOf(row) : key) as PrimaryKey)
+      }
+    }
+    return keys
+  }
+
+  #haveKeys(rows: DBEntity[]): boolean {
+    const { primaryKeys } = this.em.getMetadata().get(this.config.entityClass)
+    return rows.every((row) => primaryKeys.every((name) => row[name] != null && !isRaw(row[name])))
+  }
+
+  #keyOf(entity: DBEntity): unknown {
+    const { primaryKeys } = this.em.getMetadata().get(this.config.entityClass)
+    const parts = primaryKeys.map((name): [string, unknown] => [name, MikroRepository.#plainKey(entity[name])])
+    return parts.length > 1 ? Object.fromEntries(parts) : parts[0][1]
+  }
+
+  static #plainKey(value: unknown): unknown {
+    const target: unknown = Reference.isReference(value) ? value.unwrap() : value
+    const key: unknown = Utils.isEntity<object>(target, true) ? wrap(target, true).getPrimaryKey() : target
+    return typeof key === 'bigint' ? String(key) : (key ?? null)
   }
 
   #withOwnReferences<T>(em: EntityManager, data: T): T {

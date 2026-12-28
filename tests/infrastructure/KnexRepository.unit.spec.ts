@@ -269,6 +269,22 @@ describe('KnexRepository (unit, scripted DB responses)', () => {
       ])
     })
 
+    it('go to MySQL in parts of one transaction, which give one generated id each and no warning', async () => {
+      const { db, warnings } = connectionless('mysql2', [])
+      const sent: string[] = []
+      const query = ({ sql }: { sql: string }, _bindings: unknown, done: (error: undefined, answer: object) => void): void => {
+        sent.push(sql)
+        done(undefined, { insertId: sent.length })
+      }
+      Object.assign(db.client as object, { acquireConnection: () => Promise.resolve({ query }) })
+
+      const ids = await createRepository(db).insertMany([{ txt: 'a' }, { txt: 'b' }, { txt: 'c' }], { batchSize: 2 })
+
+      expect(ids).toEqual([2, 3])
+      expect(sent).toEqual(['BEGIN;', 'insert into `fake_table` (`txt`) values (?), (?)', 'insert into `fake_table` (`txt`) values (?)', 'COMMIT;'])
+      expect(warnings).toEqual([])
+    })
+
     it('ask MariaDB for it, which returns an inserted row', async () => {
       const { db, sent } = connectionless('mariadb', [[[{ id: 7, txt: 'made by the database' }]]])
 

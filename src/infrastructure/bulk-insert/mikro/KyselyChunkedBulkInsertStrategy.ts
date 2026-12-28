@@ -1,13 +1,12 @@
 import { sql } from 'kysely'
 
-import { maxRowsPerInsert } from '../shared/insertLimits'
+import { assertBatchSize, DEFAULT_BATCH_SIZE, maxRowsPerInsert } from '../shared/insertLimits'
 
 import { detectKyselyDialect } from './detectKyselyDialect'
 import { IMikroBulkInsertContext, IMikroBulkInsertStrategy } from './IMikroBulkInsertStrategy'
 
 type TRow = Record<string, unknown>
 
-const DEFAULT_BATCH_SIZE = 1000
 const NULL_OF_ANY_TYPE = sql`null`
 
 /**
@@ -24,9 +23,7 @@ export class KyselyChunkedBulkInsertStrategy implements IMikroBulkInsertStrategy
   private readonly batchSize: number
 
   public constructor(batchSize: number = DEFAULT_BATCH_SIZE) {
-    if (!Number.isInteger(batchSize) || batchSize <= 0) {
-      throw new Error(`KyselyChunkedBulkInsertStrategy: batchSize must be a positive integer, got ${batchSize}`)
-    }
+    assertBatchSize(batchSize, 'KyselyChunkedBulkInsertStrategy')
     this.batchSize = batchSize
   }
 

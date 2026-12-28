@@ -10,7 +10,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [4.1.0] - Unreleased
 
-`bulkInsert()` of `MikroRepository` now uses the bulk load of the database, also inside a transaction. That is several times faster than the batches of 4.0.0. Streams no longer hang when a connection is lost, and `scope.stream()` reads a query of your own row by row. New are also named locks and functions that recognize database errors.
+`bulkInsert()` of `MikroRepository` now uses the bulk load of the database, also inside a transaction. That is several times faster than the batches of 4.0.0. An `insertMany()` that you await saves all rows or none, and with MikroORM on SQL Server it no longer returns ids of other rows. Streams no longer hang when a connection is lost, and `scope.stream()` reads a query of your own row by row. New are also named locks and functions that recognize database errors.
 
 ### Act or check before you upgrade
 
@@ -53,6 +53,8 @@ Read "Every service", then only the groups of your library and your database. If
 
 **MikroORM, on every database**
 
+- **A failed `insertMany()` outside a transaction now saves no row.** Before, MikroORM sent 300 rows in one statement, and the statements before the error stayed saved. Check code that goes on from the last saved row. For more than one row, the call now opens a transaction.
+- **`insertMany()` returns a key with a custom type as `insert()` does,** as the value that the type makes for your code. Before, it was the value of the database. Look for code that converts this key itself. This also holds for a `bigint` key that the entity declares as a number: before, it was a text.
 - **An id that you give is no longer dropped.** This is about autoincrement keys in `bulkInsert()`. Before, the toolkit left the id out, and the database chose another one. Now PostgreSQL stores your id, and SQL Server refuses it. Look for rows with an id that you did not mean, such as `id: 0`. With `null` or `undefined` the database still chooses. Only a `BulkLoad` with a `factory` of your own still leaves the id out.
 - **`bulkInsert()` stores a `Date` in the time zone of the MikroORM configuration, as `insert()` does.** By default that is UTC. Before, a `timestamp` column without a time zone on PostgreSQL got the time in the zone of the process. Check this if your process does not run in UTC. Rows that are already stored do not change. A `BulkLoad` with a `factory` does not use this time zone; `tedious` converts the `Date`, as before.
 - **`bulkInsert()` and `stream()` use the schema that `insert()` uses.** If the entity names none, that is the schema of the `EntityManager` or of the configuration. Before, they used the table that the database found by its bare name, and that could be another one.
@@ -73,6 +75,13 @@ Read "Every service", then only the groups of your library and your database. If
 
 **MikroORM on SQL Server**
 
+- **Check data that was saved with ids from `insertMany()`.** Before, the ids could belong to other rows of the same call, without an error. Children that a service saved with them can stand under the wrong parent. We saw it from about 150 rows in one call, and in some tables from 50, in every kind of table whose id the database makes. Tables whose id the service gives are not affected. [How to look for such rows](docs/repositories.md#flush-and-eminsertmany-of-mikroorm-on-sql-server).
+- **Look for `flush()` and `em.insertMany()` with many new rows.** MikroORM itself has this fault, and the toolkit cannot cure it there. The same page says what to do.
+- **`insertMany()` now sends `merge into` in place of `insert into`,** when the database makes the id. A database user needs no other right for it. 300 rows take about 50 ms, 15 ms more than before. Four things can be different for you:
+  - The ids can rise in another order than the items, when some items lack a field whose column has a default in the database. Those items now go in a statement of their own. Look for lists that you sort by id to get the order of the insert. Give every item the same fields, or sort by a column of your own. SQL Server never promised this order.
+  - The rows go one by one when a value is a sub-select, such as `raw('select …')`, when a custom type puts SQL around its value, or when SQL Server refuses a `MERGE` with the value, such as `raw('next value for …')`. 300 rows then take 1 to 2.5 s.
+  - An error of a constraint has the same number, but its text names the `MERGE` statement.
+  - A duplicate for a unique index with `IGNORE_DUP_KEY` is now an error. Before, SQL Server dropped the row.
 - **Raise `@mikro-orm/mssql` to 7.2.13 or later, together with `@mikro-orm/core`.** Versions 7.1.6 to 7.2.3 bring `tedious` 20.0.0, and with it the first `stream()` ends the process. Do not force an older `tedious` with an override.
 - **Add one line to the configuration of MikroORM,** so that `bulkInsert()` uses `BulkLoad`, also inside a transaction:
 
@@ -97,6 +106,8 @@ Read "Every service", then only the groups of your library and your database. If
 
 **Knex, on every database**
 
+- **`insertMany()` sends at most 1,000 rows in one statement.** More rows go in several statements in one transaction. Before, only SQL Server split them. On MySQL the result has one generated id for each statement, so 2,500 rows now give three ids. Give a larger `batchSize` if you need one statement.
+- **Look for an `insertMany()` that nobody awaits inside `scope.transaction()`,** when it can have more than 1,000 rows. On PostgreSQL and MySQL it can now be saved in part, and the transaction reports no error. Before, its one statement was still saved as a whole. Await the call.
 - **A callback that calls `rollback()` itself now makes `scope.transaction()` reject,** with the error `Transaction rejected with non-error: undefined`. Before, it resolved with `undefined`, as if the transaction had been saved. In both cases nothing is saved. Look for `rollback()` on what `scope.getConnection()` returns. To roll back, throw an error and catch it outside the transaction: see [Rules inside a transaction](docs/transactions.md#rules-inside-a-transaction). `rollback(error)` with an error rejects with that error, as before.
 
 **Knex on PostgreSQL**
@@ -120,11 +131,12 @@ The first four entries also hold for MikroORM when you give `BulkLoad` a `factor
 
 **Unit tests with mocks**
 
-- **A mocked `EntityManager`** also needs `getDriver().getSchemaName()` and `getPlatform().getDefaultSchemaName()` for `bulkInsert()` and `stream()` of `MikroRepository`. `stream()` also calls `compile()` on the Kysely query.
+- **A mocked `EntityManager`** also needs `getDriver().getSchemaName()` and `getPlatform().getDefaultSchemaName()` for `bulkInsert()` and `stream()` of `MikroRepository`. `stream()` also calls `compile()` on the Kysely query. `insertMany()` needs `getPlatform().usesOutputStatement()`, and `transactional()` for more than one row.
 - **A mocked Knex transaction** also needs `isCompleted()`. `KnexConnectionScope` asks it before each repository call inside a transaction.
 
 ### Added
 
+- **The option `batchSize` for `insertMany()`** of both repositories, with the type `IInsertManyOptions`. It is the largest number of rows in one `INSERT`, 1,000 by default. The toolkit lowers it to what the database takes. See [Insert many rows](docs/repositories.md#insert-many-rows).
 - **`scope.lock(name, { waitMs })`** takes a named lock until the transaction ends, on PostgreSQL and SQL Server. It protects code that reads, decides and then writes. With it come the interface `ITransactionLock` and the error `LockNotGrantedError`. See [Named locks](docs/named-locks.md).
 - **`scope.stream(query, { idleMs })`** gives the rows of a Kysely or Knex query one by one, on PostgreSQL and SQL Server. One query needs no transaction. See [Streams](docs/streams.md).
 - **`isUniqueViolation()`, `isForeignKeyViolation()` and `isDeadlock()`** recognize an error of PostgreSQL or SQL Server, also inside a `TransactionRolledBackError`. See [Database errors](docs/database-errors.md).
@@ -161,6 +173,10 @@ Values that `bulkInsert()` stored wrong. The first three hold for `KnexRepositor
 
 Bulk inserts and large inserts:
 
+- **MikroORM on SQL Server: `insertMany()` could return the ids of other rows,** without an error. Now each id belongs to its item. See [ADR 0007](docs/adr/0007-row-numbers-for-insert-many-on-sql-server.md).
+- **MikroORM: `insertMany()` left a part of the rows saved** when it failed outside a transaction. Now it saves all rows or none.
+- **MikroORM on SQL Server: `insertMany()` returned a key that is a text as an object of MikroORM** (`UnicodeString`), also inside a composite key. Now it is a text. 4.0.0 had this fault already.
+- **Knex on PostgreSQL and MySQL: `insertMany()` failed with more than 65,535 values.** Now it sends several statements.
 - **SQL Server refused batches and `KnexRepository.insertMany()` with more than about 2,100 values,** for example 700 rows with 3 columns. The batches are now smaller, and `insertMany()` sends several statements in one transaction.
 - **Knex on SQL Server: `bulkInsert()` failed for every table with a column of a type such as `xml` or `geography`,** also when the rows did not have it. Now it fails only when the rows do. An `inspector` that you wrote only to leave out such a column is no longer needed.
 - **Knex on SQL Server: `bulkInsert()` failed for a table name with a hyphen or a space, or a reserved word,** unless you wrote the brackets yourself. Such names still work. Both faults also concerned MikroORM with a `factory`.

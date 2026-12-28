@@ -117,12 +117,13 @@ describe.skipIf(!isSqlServerConfigured())('KnexRepository.insertMany of many row
     expect(await committedCodes(ledger)).toHaveLength(rows.length)
   })
 
-  it('the columns of all rows count: a first row with one column does not raise the size of the parts', async () => {
-    const rows = [{ code: 'first' }, ...fullRows(1000)]
+  it('the placeholders of a raw value count: 800 rows of two columns with 3200 values go in parts', async () => {
+    const rows = numberedItems('r', 800).map((row, n) => ({ ...row, qty: ledger.db.raw('? + ? + ?', [n, 1, 1]) as unknown as number }))
 
-    await ledger.items.insertMany(rows)
+    const returned = await ledger.items.insertMany<IKnexItem[]>(rows)
 
-    expect(await committedCodes(ledger)).toHaveLength(1001)
+    expect(inserts.length).toBeGreaterThan(1)
+    expect(returned.map(({ qty }) => qty)).toEqual(rows.map((_row, n) => n + 2))
   })
 
   it.each([

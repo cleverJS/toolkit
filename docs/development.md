@@ -61,6 +61,7 @@ src/
 │   ├── mapper/                      the built-in mappers
 │   ├── scope/                       transactions, rollback-only, named locks
 │   ├── stream/                      the reader behind repository.stream() and scope.stream()
+│   ├── insert/                      the row numbers of MikroRepository.insertMany() on SQL Server
 │   └── bulk-insert/
 │       ├── knex/                    strategies for KnexRepository
 │       ├── mikro/                   strategies for MikroRepository

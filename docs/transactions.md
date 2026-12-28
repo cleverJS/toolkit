@@ -197,6 +197,7 @@ The toolkit sees only its own calls, in transactions that a scope opened. In the
 - An open stream does not end with the transaction.
 - A call beside a running `bulkInsert()` is not refused, but waits. When the source of the insert makes that call, both wait until the idle limit ends them.
 - After a failed nested transaction, nothing checks whether SQL Server has ended the outer one.
+- `insertMany()` with more than one row opens a nested transaction there. Run no other call beside it: when the insert fails, its rollback can also remove rows that the other call has saved.
 - Lazy loading on what a call returned does not work after the transaction has ended.
 
 **A custom class that implements `IConnectionScope`** and opens transactions with these library functions has the gaps of this list. With Knex on SQL Server, its calls are also not kept [on one connection](#unfinished-calls-with-knex). To close the gaps, let its `transaction()` call the one of a `MikroConnectionScope` or `KnexConnectionScope`. While that is running, let `getConnection()` return the connection of that scope.
