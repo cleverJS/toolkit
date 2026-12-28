@@ -181,6 +181,8 @@ interface IMikroRepositoryConfig<DBEntity extends BaseEntity = any, DomainEntity
 - Lazy loading (`Reference.load()`, `Collection.init()`, `wrap(e).init()`) works after a transaction ends, because `MikroConnectionScope` moves the call forks to the enclosing transaction, or out of any transaction after the outermost one. A custom `IConnectionScope` that runs its own transaction does not get this.
 - Unit tests that mock the EntityManager must provide `fork()`, `getTransactionContext()` and the fork's `getUnitOfWork(false).getIdentityMap()`. `bulkInsert()` and `stream()` (4.1) also call `getDriver().getSchemaName()` and `getPlatform().getDefaultSchemaName()`, and `stream()` calls `compile()` on the Kysely query. `insertMany()` (4.1) calls `getPlatform().usesOutputStatement()`, and `transactional()` for more than one row. A mocked Knex transaction needs `isCompleted()`.
 - Subscribers receive the call's fork as `args.em`. Calls on `orm.em` outside `RequestContext` work.
+- Repositories do not cache, on purpose: cache in the service layer, around the repository call. Never set `resultCache.global` of MikroORM. `MikroRepository` does not use it for the rows of its own table (4.1), but related rows that MikroORM loads in a query of their own still come from it: they can be old, and an update of such a row can be lost without an error.
+- With `replicas` (MikroORM), `updateOne` / `updateById` read and write on the primary database (4.1). Outside a transaction `findOne`, `findById`, `findAll`, `findPartial` and `count` read from a replica, so a row just inserted can be missing; inside `scope.transaction()` everything goes to the primary.
 
 Full list for services upgrading: `docs/upgrading-to-4.0.md`, then `CHANGELOG.md`.
 

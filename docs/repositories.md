@@ -222,6 +222,10 @@ An error of the database reaches the caller unchanged. The functions in [databas
 | `count(condition?)` | the number of rows |
 | `stream({ select, condition, sort, paginator }, { idleMs }?)` | a `Readable` that gives domain objects one by one, see [streams](streams.md) |
 
+**A repository does not cache, and that is on purpose.** Each of these calls asks the database. A cache belongs in the service: only the service knows how old an answer may be, and which change makes it wrong. So keep the result there, around the call of the repository.
+
+**Do not set `resultCache.global` in the configuration of MikroORM.** `MikroRepository` never takes the rows of its own table from that cache. But MikroORM loads some related rows in a query of their own, at once or later, and those still come from it. They can be old, and an update of such a row can be lost without an error. The toolkit cannot switch this off.
+
 ### Write
 
 | Method | Returns |
@@ -278,6 +282,8 @@ if (changed === 0) {
   // the user is not there, or somebody else was faster
 }
 ```
+
+**With read replicas in the configuration of MikroORM,** `updateOne()` and `updateById()` read the row from the primary database, where they also write it. A replica can be behind and not have the row yet. `findOne()`, `findById()`, `findAll()`, `findPartial()` and `count()` read from a replica when no transaction is open. So `findById()` right after an `insert()` can return `null`. When you need the new row, make both calls in one `scope.transaction()`: there, everything goes to the primary database.
 
 ### Which fields an update writes
 

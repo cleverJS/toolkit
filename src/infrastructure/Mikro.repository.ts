@@ -78,7 +78,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
 
   public async count(condition?: Condition): Promise<number> {
     const filter = this.#serializeCondition(condition)
-    return this.#inOwnFork((repository) => repository.count(filter))
+    return this.#inOwnFork((repository) => repository.count(filter, { cache: false }))
   }
 
   public async delete(condition: Condition): Promise<number> {
@@ -159,9 +159,10 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
     const cleanedEntity = removeUndefined(updateEntity)
     const filter = this.#serializeCondition(condition)
+    const readToWrite = { ...this.#buildFindOptions(filter, undefined, undefined, 2), connectionType: 'write', disableIdentityMap: false }
 
     const item = await this.#inOwnFork(async (repository, em) => {
-      const items = await repository.findAll(this.#buildFindOptions(filter, undefined, undefined, 2) as any)
+      const items = await repository.findAll(readToWrite as any)
 
       if (!items.length) {
         throw new Error('Entity to update not found')
@@ -330,7 +331,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     paginator?: Paginator,
     limit?: number
   ): FindAllOptionsArg<DBEntity> {
-    const options: Record<string, unknown> = {}
+    const options: Record<string, unknown> = { cache: false }
 
     if (sort) {
       const orderBy: Record<string, 'asc' | 'desc'> = {}
