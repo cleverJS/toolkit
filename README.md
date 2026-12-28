@@ -126,6 +126,7 @@ You need Node.js 22.17 or later. The package is in GitHub Packages, which asks f
 | [Bulk insert](docs/bulk-insert.md) | Writing many rows, what they must look like, what happens when it fails |
 | [Bulk insert strategies](docs/bulk-insert-strategies.md) | Options such as a timeout, choosing batches, a strategy of your own |
 | [Utilities](docs/utilities.md) | `Paginator`, `Cloner`, `writeRow` and the small helpers |
+| [Library workarounds](docs/library-workarounds.md) | What the toolkit does because of faults in Knex, MikroORM, Kysely and the drivers, and what a service must avoid itself |
 
 **Upgrading?** [CHANGELOG.md](CHANGELOG.md) lists what changed in each version. From 3.x, follow [Upgrading to 4.0](docs/upgrading-to-4.0.md) first.
 

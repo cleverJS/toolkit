@@ -50,7 +50,7 @@ In GitHub Actions, `actions/setup-node` writes the token line outside the projec
 
 The toolkit uses the database library of your service and declares it as a peer package. So you install the library yourself, and only the one you use. [`@cleverjs/condition-builder`](https://github.com/cleverJS/condition-builder) builds the search conditions, and every set needs it.
 
-The commands name version ranges, because the toolkit accepts only versions close to those it was tested with. It replaces internal methods of Knex and reads the results of Kysely directly. A peer warning about one of these packages means that this version was not tested.
+The commands name version ranges, because the toolkit accepts only versions close to those it was tested with. It replaces internal methods of Knex and reads the results of Kysely directly. A peer warning about one of these packages means that this version was not tested. [Library workarounds](library-workarounds.md) lists the faults of these packages that the toolkit works around.
 
 ### Knex
 
