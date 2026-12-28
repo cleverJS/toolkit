@@ -70,7 +70,7 @@ src/
 │       └── shared/                  COPY, BulkLoad, limits and checks for both
 └── utils/                           Paginator, Cloner, helpers
 tests/                               the specs; tests/infrastructure/support/ has the shared helpers
-scripts/                             check:peers and check:esm
+scripts/                             check:peers and check:esm; load/ is the long load before a release
 ```
 
 The name of a spec says what it needs: `.unit.spec.ts` no database, `.postgresql.spec.ts` and `.sqlserver.spec.ts` that database, `.contract.spec.ts` checks the internals of another package that the toolkit relies on.
@@ -107,7 +107,7 @@ Change the document in the same commit as the code. Otherwise the two drift apar
 | `src/utils/` | [utilities.md](utilities.md) |
 | A script in `package.json`, the test databases, the release | this page |
 | A workaround for a fault of a library, or the allowed version of one | [library-workarounds.md](library-workarounds.md) |
-| A fault that was found by a new kind of test, or a gap that is tested now | [what-to-test.md](what-to-test.md) |
+| A fault that was found by a new kind of test, a gap that is tested now, or `scripts/load/` | [what-to-test.md](what-to-test.md) |
 | A decision that had real alternatives | a new record in [adr/](adr/README.md) |
 
 `AGENTS_INSTRUCTION.md` holds the same facts in a dense form for AI agents that work in a service. It stays at the root of the package, because services point to it by that path.

@@ -64,18 +64,58 @@ Not every fault is ours either. When Knex, MikroORM or a driver does the same wi
 
 Do this when transactions, streams or inserts have changed. Single tests do not find what needs many calls at once and a lost connection.
 
-The program that ran before 4.1.0 is not in the repository. It worked like this:
+The program is in `scripts/load/`. Twelve callers share a pool of five connections. They run transactions, streams, inserts, updates and locks at the same time, and some of them fail on purpose. Meanwhile the program ends sessions and cuts connections, several times a second. A ledger keeps what each caller was told. Every 15 seconds the load rests, and the ledger is compared with the tables.
 
-- **The mix:** 12 callers on a pool of 5 connections. They run transactions, nested ones, streams, `insertMany()`, `bulkInsert()`, locks, updates and deletes, all at the same time. Some fail on purpose.
-- **The disturbance:** something ends a random session, or cuts a connection, several times a second.
-- **The ledger:** each call writes down which rows it reported as saved and which as failed. Between two rounds the load rests, and the ledger is compared with the tables. A call that lost its connection during the commit may be saved or not, but never in part.
-- **The end:** no connection is in use, no transaction is open, no lock is held, and the memory has not grown.
-- **The proof:** faults were put into the toolkit on purpose, such as one lost row or a connection that is not given back. The program had to report each one.
+Build the toolkit, start the test databases, and give each library nine minutes on each database:
 
-It ran for nine minutes for each library on each database. It compared 42 million rows after about 257,000 calls, with 2,993 ended sessions and 5,920 cut connections. No row was wrong. Two things were not part of it:
+```bash
+pnpm build
+node --expose-gc scripts/load/load.mts --lib mikro --db postgresql --seconds 540 --seed 1
+node --expose-gc scripts/load/load.mts --lib knex --db postgresql --seconds 540 --seed 1
+node --expose-gc scripts/load/load.mts --lib mikro --db mssql --seconds 540 --seed 1
+node --expose-gc scripts/load/load.mts --lib knex --db mssql --seconds 540 --seed 1
+```
 
-- With Knex on SQL Server, no other Knex code ran beside it. With such code, single calls can still lose rows, see [Connections with an open transaction in the pool](transactions.md#connections-with-an-open-transaction-in-the-pool).
-- `updateOne()` and `updateById()` of `MikroRepository` were changed after it.
+Then run each of the four for one minute with `--calm`. Only this shows reliably that the toolkit closes no connection by mistake: in the other runs such a connection mostly looks like one that the program has cut.
+
+It needs Node.js 22.18 or later, which runs TypeScript files by itself. The addresses come from `.env.test`, and variables of the shell win. The program ends sessions, so it refuses a server on another machine. Its tables are called `toolkit_load_*`, and it drops them at the end. The two libraries can run on one database at the same time.
+
+| Option | Meaning |
+|---|---|
+| `--seed 7` | other choices. Take a new number for each release. The same number repeats the choices, but not the moments in which they meet |
+| `--only lock,changes` | these operations only. A wrong name prints the list |
+| `--calm` | no session ends and no connection is cut |
+| `--beside-plain` | with Knex: other code runs `knex.transaction()` with parallel calls. Single calls are left out, because they [can lose rows there](transactions.md#connections-with-an-open-transaction-in-the-pool). It does not check the pool and the sessions at rest, and a lost or busy connection counts as normal, because the plain code can cause both |
+| `--dist tmp/fault` | another build than `dist/` |
+
+The exit code is 0 when all was right, 1 for a violation, and 2 when the run could not start or was stopped.
+
+**Read a violation.** Each line names the broken promise, the operation, the difference, the last request and the error of the caller:
+
+```text
+- [saved-but-not-in-the-table] large insertMany 433-s7-42, at 16.1 s: 1 of 2355 rows missing (seq 0); step "insertMany 2355, batchSize 170", commit sent, answer ok ; the caller got no error
+```
+
+Here `s7` is the seed. An `unknown` call is no violation: its connection was lost after the commit was sent. It may be saved or not, but never in part.
+
+1. Suspect the program first. Every report of its long runs before 4.1.0 was a mistake of its own. For example, it had misread when a connection was lost, or `pg` waited for ever on a connection that the program had cut.
+2. Run it again with `--only` and the operation, then with `--calm`. This shows whether the fault needs the other calls or a lost connection.
+3. Cut it down to a small probe without the program. That probe becomes the spec of the fix.
+
+**When you change the program,** check its types with `pnpm exec tsc -p scripts/load`. Then prove that it still sees faults. Copy `dist/` to `tmp/fault`, which git ignores, put one fault into the copy, and run it for 20 seconds with `--dist tmp/fault`. The last one needs a minute:
+
+| Fault, in `infrastructure/` of the copy | It must report |
+|---|---|
+| a large `insertMany()` leaves out one row and returns an id for it: `#sendParts()` of the repository | `saved-but-not-in-the-table` |
+| `transaction()` resolves although the commit failed: `scope/*ConnectionScope.js` | `success-without-a-confirmed-commit` |
+| a failed read ends the stream without an error: `stream/RowStream.js` | `stream-ended-early-without-an-error` |
+| a stream that is stopped keeps its connection: `stream/RowStream.js` | `connection-not-given-back` |
+| with `--only lock`, `lock()` returns without a lock: `scope/takeTransactionLock.js` | `counter-lost-an-addition` |
+| with `--only lock`, `lock()` refuses at once and does not wait: `scope/takeTransactionLock.js` | `unexpected-error` |
+| on SQL Server, the level of a transaction stays on the connection: `#restoreLevel()` in `scope/KnexConnectionScope.js` | `isolation-level-left-on-the-connection` |
+| with `--beside-plain` on SQL Server, a connection with an open transaction is used: `scope/takeConnection.js` | `saved-but-not-in-the-table` |
+
+**The last run** was on 2026-12-28, before 4.1.0: nine minutes for each library on each database, and one minute of each with `--calm`. The long runs compared 30.8 million rows after about 187,000 calls, with 2,931 ended sessions and 5,253 cut connections. No row was wrong.
 
 ## What nobody has tested yet
 
