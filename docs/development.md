@@ -23,6 +23,8 @@ This starts PostgreSQL on port 5433 and SQL Server on port 1433. The tests take 
 
 ## Check a change
 
+This section has the commands. [What to test](what-to-test.md) says what to try for which change, because a green suite alone has missed serious faults.
+
 | Command | What it checks |
 | --- | --- |
 | `pnpm tests --run` | the whole suite. Without `--run` it watches the files |
@@ -105,6 +107,7 @@ Change the document in the same commit as the code. Otherwise the two drift apar
 | `src/utils/` | [utilities.md](utilities.md) |
 | A script in `package.json`, the test databases, the release | this page |
 | A workaround for a fault of a library, or the allowed version of one | [library-workarounds.md](library-workarounds.md) |
+| A fault that was found by a new kind of test, or a gap that is tested now | [what-to-test.md](what-to-test.md) |
 | A decision that had real alternatives | a new record in [adr/](adr/README.md) |
 
 `AGENTS_INSTRUCTION.md` holds the same facts in a dense form for AI agents that work in a service. It stays at the root of the package, because services point to it by that path.
