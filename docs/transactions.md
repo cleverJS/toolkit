@@ -79,6 +79,8 @@ const orderService = new OrderService(scope, orderRepo, lineRepo)
 
 With MikroORM, the scope is `new MikroConnectionScope(orm.em)`, and the rest is the same. [Repositories](repositories.md) explains the mappers and the other options.
 
+A service with two databases and MikroORM must give each ORM a `contextName` of its own in `MikroORM.init()`. Without it both have the name `default`. The calls for one database then run in the open transaction of the other one.
+
 One instance serves all requests of the process. Each `transaction()` call has its own context (`AsyncLocalStorage` of Node.js), so requests that run at the same time do not see each other's transactions. With MikroORM this also fits `RequestContext`: MikroORM then finds the `EntityManager` of the request behind `orm.em` by itself.
 
 > [!WARNING]
@@ -135,7 +137,7 @@ The `cause` of a `TransactionRolledBackError` is always the first error of the t
 So the caller can rely on this:
 
 - **`await scope.transaction()` resolved:** every repository call that you awaited and that returned without an error is saved. If the callback caught an error, the step that failed can be missing: a nested transaction, a [refused call](#rules-inside-a-transaction), or a call that failed before it sent anything. The errors that let a transaction commit are [listed below](#which-errors-make-a-transaction-rollback-only).
-- **It threw:** nothing was saved. If the connection was lost during the commit itself, nobody can tell, so check the data before you repeat the work. The other exceptions come from breaking a rule on this page: [parallel calls](#parallel-calls-with-mikroorm-on-sql-server) with MikroORM on SQL Server, and [raw queries](#what-rollback-only-does-not-cover) sent after a caught error.
+- **It threw:** nothing was saved. If the connection was lost during the commit itself, nobody can tell, so check the data before you repeat the work. With MikroORM, everything is saved too when a [subscriber](repositories.md#subscribers-of-mikroorm) throws in `afterTransactionCommit`. The other exceptions come from breaking a rule on this page: [parallel calls](#parallel-calls-with-mikroorm-on-sql-server) with MikroORM on SQL Server, and [raw queries](#what-rollback-only-does-not-cover) sent after a caught error.
 
 ### Go on after an error
 
@@ -210,7 +212,7 @@ A transaction has one connection, and the connection does one thing at a time. M
 
 **Await every call.** The callback can return while a call that nobody awaits is still working. For example, `updateOne()` sends a read and then a write, and the transaction can commit between the two. The update is then missing, and `scope.transaction()` still reports success. If the call fails and nobody handles its rejection, Node.js ends the process by default.
 
-**Make the calls one after another,** without `Promise.all`, `Promise.allSettled`, `Promise.any` or `Promise.race`. Parallel calls wait for the same connection, so they save no time. With MikroORM on SQL Server they can even [write outside the transaction](#parallel-calls-with-mikroorm-on-sql-server). Never run a call of the outer transaction beside a nested one: when the nested one fails, that call is rolled back with it, although it reported success.
+**Make the calls one after another,** without `Promise.all`, `Promise.allSettled`, `Promise.any` or `Promise.race`. Parallel calls wait for the same connection, so they save no time. With MikroORM on SQL Server they can even [write outside the transaction](#parallel-calls-with-mikroorm-on-sql-server). Never run a call of the outer transaction beside a nested one: when the nested one fails, that call is rolled back with it, although it reported success. The same holds for two nested transactions side by side: when one fails, the other can lose rows, although it resolved.
 
 ```typescript
 // Not this
@@ -294,12 +296,21 @@ A nested transaction cannot contain every error on SQL Server. These errors end 
 - a deadlock (1205)
 - a conversion error (245)
 - an error inside a T-SQL `TRY/CATCH` that leaves the transaction uncommittable (3998)
+- a text that is too long for its column in a `BulkLoad` (4815): always with Knex, and above 4,000 characters with MikroORM
 
 After a nested transaction has failed, the scope therefore asks the server whether the outer one is still open. If it is not, the outer one becomes rollback-only: its later calls send nothing, and it ends in `TransactionRolledBackError`. PostgreSQL contains these errors in the nested transaction. So code that passes its tests on PostgreSQL can still lose the whole transaction on SQL Server.
 
 ### Parallel calls with MikroORM on SQL Server
 
 The toolkit does not prevent this case. Several calls of one transaction run in parallel, and one fails with an error that ends the transaction. A write that was waiting behind it is then sent outside any transaction, and it is saved. The caller gets an error and believes that nothing was saved. Awaiting the calls one after another avoids it.
+
+### Connections with an open transaction in the pool
+
+Code of the service can give a connection back to the pool while a transaction is still open on it. With Knex this happens in a plain `knex.transaction()` whose calls run in parallel, when one of them fails. Whatever is written on such a connection later reports success, but it is never committed.
+
+With Knex, `scope.transaction()`, the streams and `BulkLoad` do not use such a connection. The pool replaces it, and Knex logs a warning: `Connection Error: given back to the pool with an open transaction`.
+
+A single call outside a transaction is not protected. It can lose its row while other code uses `knex.transaction()` in this way. So await the calls of a plain `knex.transaction()` one after another, or open the transaction with the scope.
 
 ### Keep XACT_ABORT off
 

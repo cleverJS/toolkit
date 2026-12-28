@@ -13,6 +13,8 @@ class ShelfEntity extends BaseEntity {}
 class ChapterEntity extends BaseEntity {}
 class TagEntity extends BaseEntity {}
 class CoverEntity extends BaseEntity {}
+class HouseEntity extends BaseEntity {}
+class Address {}
 class BookEntity extends BaseEntity {
   declare public id: number
   declare public name: string
@@ -48,6 +50,16 @@ const bookSchema = new EntitySchema<any>({
   },
 })
 const otherSchemas = [
+  new EntitySchema<any>({
+    class: HouseEntity,
+    tableName: 'sn_houses',
+    properties: {
+      id,
+      street: { type: 'string', length: 20 },
+      previous: { kind: 'embedded', entity: () => Address, object: true, nullable: true },
+    },
+  }),
+  new EntitySchema<any>({ class: Address, embeddable: true, properties: { street: { type: 'string', nullable: true } } }),
   new EntitySchema<any>({ class: ShelfEntity, tableName: 'sn_shelves', properties: { id } }),
   new EntitySchema<any>({ class: ChapterEntity, tableName: 'sn_chapters', properties: { id, book: { kind: 'm:1', entity: () => BookEntity } } }),
   new EntitySchema<any>({ class: TagEntity, tableName: 'sn_tags', properties: { id } }),
@@ -132,6 +144,18 @@ describe.each(databases)('the names that MikroRepository.stream() takes and give
 
     expect(streamed).toEqual([{ name: 'second' }, { name: 'first' }])
     expect(streamed.map(({ name }) => name)).toEqual(found.map(({ name }) => name))
+  })
+
+  it('a column keeps its own name when an embeddable in a JSON column has a part of the same name', async () => {
+    await ledger.orm.em.getConnection().execute('insert into sn_houses (street, previous) values (\'Main Street\', \'{"street":"Old Street"}\')')
+    const mapper = new MikroIdentityMapper<HouseEntity, HouseEntity>(HouseEntity)
+    const houses = new MikroRepository(ledger.scope, mapper, { entityClass: HouseEntity, conditionRegistry: ledger.conditionRegistry })
+
+    const [house] = (await drain(houses.stream({}))) as HouseEntity[]
+
+    expect(house).toMatchObject({ street: 'Main Street' })
+    expect(Object.keys(house)).toEqual(['id', 'street', 'previous'])
+    expect(await drain(houses.stream({ select: ['street'] }))).toEqual([{ street: 'Main Street' }])
   })
 
   it('a text that is no name is refused in select and in sort', () => {

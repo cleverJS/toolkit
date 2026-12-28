@@ -39,7 +39,7 @@ export function kyselyRows(kysely: TAnyKysely, query: CompiledQuery): TReadBatch
   }
   const cursor = dialect === 'mssql' ? mssqlCursor() : postgresCursor(kysely.isTransaction)
   return async function* ({ mayStart }) {
-    const { connection, release } = kysely.isTransaction ? { connection: kysely, release: undefined } : await takeConnection(kysely)
+    const { connection, release } = kysely.isTransaction ? { connection: kysely, release: undefined } : await holdConnection(kysely)
     try {
       if (mayStart()) {
         yield* cursorRows(cursorConnection(connection, query, cursor.statusColumn), cursor, query)
@@ -50,7 +50,7 @@ export function kyselyRows(kysely: TAnyKysely, query: CompiledQuery): TReadBatch
   }
 }
 
-async function takeConnection(kysely: TAnyKysely): Promise<{ connection: TAnyKysely; release: () => Promise<void> }> {
+async function holdConnection(kysely: TAnyKysely): Promise<{ connection: TAnyKysely; release: () => Promise<void> }> {
   const { opened: held, open: giveBack } = gate()
   let returned = held
   const connection = await new Promise<TAnyKysely>((resolve, reject) => {

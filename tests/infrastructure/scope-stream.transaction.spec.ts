@@ -20,6 +20,7 @@ import {
   openTarget,
   ROWS,
   savedNotes,
+  sentThrough,
   slowly,
   targets,
   TRows,
@@ -192,6 +193,45 @@ describe.each(targets)('a stream inside scope.transaction(), %s on %s, pool of o
     })
 
     await expectSaved(['n1'])
+  })
+
+  it.runIf(library === 'Knex' && database === 'mssql')(
+    'a stream that the code stops while it waits behind another call is never sent, and the transaction is saved',
+    async () => {
+      await target.execute('select 1 as one')
+      const sent = sentThrough(target)
+
+      await inTransaction(async () => {
+        const running = target.execute("waitfor delay '00:00:00.500'")
+        const rows = target.repositories.ss_rows.stream({ sort: { id: 'asc' } })
+        await sleep(100)
+        rows.destroy()
+        await running
+        await note('after')
+      })
+
+      expect(sent.some((text) => text.includes('waitfor'))).toBe(true)
+      expect(sent.filter((text) => text.includes('ss_rows'))).toEqual([])
+      await expectSaved(['after'])
+    }
+  )
+
+  it('the callback throws while a stream is open and nobody reads it: the stream is ended, with the reason', async () => {
+    const failure = new Error('the callback failed')
+    const opened: { rows?: TRows } = {}
+
+    const error = await rejectionOf(
+      inTransaction(async () => {
+        await note('before')
+        opened.rows = await target.scope.stream(target.select())
+        throw failure
+      })
+    )
+
+    expect(error).toBe(failure)
+    expect(opened.rows?.destroyed).toBe(true)
+    expect(await rejectionOf(drain(opened.rows as TRows))).toMatchObject({ message: 'The transaction ended before this stream was read to its end' })
+    await expectSaved([])
   })
 
   it.runIf(library === 'Knex').each<[string, () => Promise<unknown>]>([
@@ -568,6 +608,22 @@ describe.each(targets)('a stream inside scope.transaction(), %s on %s, pool of o
 
         expect(await seen.reader).toBeInstanceOf(Error)
         await expectAllChanged()
+      },
+      TEST_MS
+    )
+
+    it(
+      'stopped while the driver is paused, because the rows do not fit in one batch: the rest is read, and the next write is saved',
+      async () => {
+        await inTransaction(async () => {
+          const rows = await target.scope.stream(target.raw('select id, filler from ss_rows'))
+          await vi.waitFor(() => expect(rows.readableLength).toBe(500))
+          await sleep(200)
+          rows.destroy()
+          await note('after')
+        })
+
+        await expectSaved(['after'])
       },
       TEST_MS
     )

@@ -3,6 +3,7 @@ import { IMssqlColumnDescriptor, IMssqlSchemaInspector } from '../knex/mssql/Mss
 import { assertConnectionUsable, IMssqlBulkLoadFlags, ITediousConnection, normaliseTableKey, prepareBulkLoad } from '../shared/mssqlBulkLoad'
 import { IMssqlColumnRow, quotedMssqlName } from '../shared/mssqlColumns'
 import { textColumn } from '../shared/mssqlText'
+import { TValueAsSent } from '../shared/sqlFragment'
 import { TableCache } from '../shared/TableCache'
 import { warnOnce } from '../shared/warnOnce'
 
@@ -155,8 +156,9 @@ export class MssqlBulkLoadBulkInsertStrategy implements IMikroBulkInsertStrategy
   }
 
   async #loadThroughFactory(ctx: IMikroBulkInsertContext, factory: ITediousConnectionFactory): Promise<number> {
-    const { kysely, table, stream, objectToDBmapping } = ctx
+    const { kysely, table, stream, objectToDBmapping, valueAsSent } = ctx
     const { timeout, bulkOptions, inspector = new KyselyMssqlSchemaInspector(kysely) } = this.options
+    const valueForTedious: TValueAsSent = (field, value) => (valueAsSent && !(value instanceof Date) ? valueAsSent(field, value) : value)
     const load = await prepareBulkLoad({
       strategy: STRATEGY_NAME,
       table,
@@ -164,6 +166,7 @@ export class MssqlBulkLoadBulkInsertStrategy implements IMikroBulkInsertStrategy
       objectToDBmapping,
       readSchema: () => this.#schemas.read(normaliseTableKey(table), () => inspector.inspect(table)),
       dropsGenerated: true,
+      valueAsSent: valueForTedious,
       timeout,
       bulkOptions,
     })

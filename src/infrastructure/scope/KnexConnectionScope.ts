@@ -1,7 +1,7 @@
 import type { Knex } from 'knex'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Readable } from 'node:stream'
-import type { Connection, Request } from 'tedious'
+import type { Request } from 'tedious'
 
 import { knexDialectOf } from '../knexDialect'
 import { knexRows, TKnexRead } from '../stream/knexRows'
@@ -10,10 +10,10 @@ import { IRowStreamOptions, unsupportedByStream } from '../stream/RowStream'
 import { IConnectionScope, TransactionOptions } from './IConnectionScope'
 import { ITransactionLock } from './ITransactionLock'
 import { KnexTransactionLevel } from './KnexTransactionLevel'
+import { takeConnection, TPooledConnection } from './takeConnection'
 import { ILockTransaction, takeTransactionLock, TLockOptions } from './takeTransactionLock'
 
 type TRows = Record<string, unknown>[]
-type TPooledConnection = Connection & { __knexTxId?: string; __knex__disposed?: unknown }
 
 interface IMssqlClient extends Knex.Client {
   driver: { Request: typeof Request }
@@ -99,18 +99,19 @@ export class KnexConnectionScope implements IConnectionScope<Knex>, ITransaction
   static async #withConfig<T>(knex: Knex, options: TransactionOptions | undefined, run: (config: Knex.TransactionConfig) => Promise<T>): Promise<T> {
     const isolationLevel = options?.isolationLevel
     const config = { isolationLevel, doNotRejectOnRollback: false }
-    const levelStaysOnConnection = isolationLevel && !knex.isTransaction && knexDialectOf(knex) === 'mssql'
-    if (!levelStaysOnConnection) {
+    if (knex.isTransaction || knexDialectOf(knex) !== 'mssql') {
       return run(config)
     }
 
     const client = knex.client as IMssqlClient
-    const connection = (await client.acquireConnection()) as TPooledConnection
+    const connection = await takeConnection(knex)
     try {
       return await run({ ...config, connection })
     } finally {
       delete connection.__knexTxId
-      await KnexConnectionScope.#restoreLevel(client, connection)
+      if (isolationLevel) {
+        await KnexConnectionScope.#restoreLevel(client, connection)
+      }
       await client.releaseConnection(connection)
     }
   }

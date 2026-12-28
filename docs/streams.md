@@ -60,7 +60,8 @@ for await (const order of orderRepo.stream<IOrder>({ condition, sort: { id: 'asc
 
 - **Every error of the query comes while you read.** The call itself throws only for a wrong argument, for example a `paginator` without a `sort`, or when a [transaction](#streams-inside-a-transaction) refuses it.
 - **The rows have the domain names, but the values of the driver.** On PostgreSQL a `numeric` is a text, and with MikroORM a time is a text too, not a `Date`. [What a row holds](complex-reads.md) has the table. `IOrder` in `stream<IOrder>()` is your promise, not a check.
-- **`MikroRepository.stream()` goes past the ORM.** A relation is its key, and custom types do not convert the values.
+- **A row for which the mapper returns nothing is left out,** without an error. So a mapper that returns `undefined` for a row it does not know makes the result shorter.
+- **`MikroRepository.stream()` goes past the ORM.** A relation is its key, and custom types do not convert the values. Of a key with several columns, the relation holds only the first part. The plain fields of the entity on the same columns have all parts.
 - **`MikroRepository.stream()` needs the adapter for Kysely** for a `condition`: `registry.register(AdapterType.KYSELY, new KyselyConditionAdapter())`. The other methods use the one for MikroORM. [Create the repository](repositories.md#create-the-repository) shows both.
 
 > [!WARNING]
@@ -96,6 +97,7 @@ public export() {
 - **The call resolves when the first row is there,** or when the result is empty. An error before that rejects the call. An error after that ends the stream with this error.
 - **Which queries it takes:** a Kysely select or a raw `` sql`…` `` with `MikroConnectionScope`, a Knex select or `knex.raw()` with `KnexConnectionScope`. A raw query needs its row type: `` sql<IRow>`…` `` or `scope.stream<IRow>(knex.raw('…'))`. [Limits of the query](#limits-of-the-query) lists what the query must not contain.
 - **It needs no transaction.** One query is complete in itself. Open a transaction only when several reads must agree, or when the query needs what the transaction has written.
+- **With MikroORM on SQL Server, give a time as text and not as a `Date`,** such as `'2026-07-01T10:00:00.003'`. Kysely sends a `Date` as the type `datetime`, which rounds it by up to 2 ms. Your query, streamed or not, can then miss rows of a `datetime2` column. `repository.stream()` does this for you.
 - **The filters of MikroORM do not apply to your query,** also not those that are on by default. Write them into the query. The warning in [Stream one table](#stream-one-table) says what they can hide.
 
 `stream()` is not part of `IConnectionScope`. Type the scope as the class, as here, or as `Pick<MikroConnectionScope, 'getConnection' | 'stream'>`.

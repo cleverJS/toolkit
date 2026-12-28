@@ -2,7 +2,7 @@ import { BaseEntity, EntitySchema, MikroORM } from '@mikro-orm/core'
 import { MikroORM as MsSqlMikroORM } from '@mikro-orm/mssql'
 import knex, { Knex } from 'knex'
 import { sql } from 'kysely'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IdentityMapper, IMapper, IRepository } from '../../../src'
 import {
@@ -72,6 +72,7 @@ describe.skipIf(!isSqlServerConfigured()).each(['Knex', 'MikroORM'])('BulkLoad o
   let orm: MikroORM
 
   beforeAll(async () => {
+    vi.stubEnv('TZ', 'Europe/Ljubljana')
     db = knex(connectionConfig('mssql'))
     await db.raw(dropSql)
     await db.raw(createSql)
@@ -89,6 +90,7 @@ describe.skipIf(!isSqlServerConfigured()).each(['Knex', 'MikroORM'])('BulkLoad o
     await orm.close(true)
     await db.raw(dropSql)
     await db.destroy()
+    vi.unstubAllEnvs()
   })
 
   type TOptions = Pick<IMssqlBulkInsertStrategyOptions, 'inspector' | 'bulkOptions'>

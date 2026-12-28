@@ -229,7 +229,7 @@ const intoStaging: IMikroBulkInsertStrategy = {
 | `table` | The table, with its schema when it is not the default one. |
 | `stream` | The rows as the mapper returned them. The keys are names of properties. |
 | `objectToDBmapping` | The column for each property. |
-| `valueAsSent` | Encodes a `Date` and JSON as the toolkit sends them. Pass it on with the rest, or the values can be stored in another form. |
+| `valueAsSent` | Encodes a `Date`, JSON and arrays as the toolkit sends them. Pass it on with the rest, or the values can be stored in another form. |
 
 The strategy can also open a transaction of its own and pass it on, but only when the call is not in one already. This makes batches save all rows or none:
 

@@ -2,6 +2,7 @@ import type { Knex } from 'knex'
 import type { Request, Connection as TediousConnection } from 'tedious'
 
 import { knexDialectOf } from '../knexDialect'
+import { takeConnection } from '../scope/takeConnection'
 
 import { cursorRows, MAX_BATCH_ROWS, postgresCursor } from './cursorRows'
 import { gate } from './gate'
@@ -41,7 +42,7 @@ export function knexRows(knex: Knex, query: unknown, level: ILevel | undefined):
     assertKnownClient(client)
   }
   return async function* (reading) {
-    const connection: unknown = await client.acquireConnection()
+    const connection: unknown = await takeConnection(knex)
     try {
       if (reading.mayStart()) {
         yield* dialect === 'mssql' ? requestRows(statement, connection as TConnection, level, reading) : postgresRows(statement, connection)

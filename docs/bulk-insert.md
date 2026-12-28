@@ -67,9 +67,11 @@ On every other database, both repositories insert in batches. The part of the to
 
 The `beforeInsert` hook of the repository and the mapper prepare each row. After that, `bulkInsert()` only writes it. It is a way to load rows, not to save entities. [ADR 0006](adr/0006-bulk-insert-writes-ready-rows.md) explains why.
 
-- **Nothing of a MikroORM entity runs:** no `beforeCreate`, no `onCreate`, no default of the entity, no custom type. Set fields such as `createdBy` in the [`beforeInsert` hook](repositories.md#repository-hooks). It runs for each row in the async context of the call, so it can read an `AsyncLocalStorage`.
+- **Nothing of a MikroORM entity runs:** no `beforeCreate`, no `onCreate`, no default of the entity, no custom type that you wrote. Set fields such as `createdBy` in the [`beforeInsert` hook](repositories.md#repository-hooks). It runs for each row in the async context of the call, so it can read an `AsyncLocalStorage`.
 - **A custom type that encrypts or hashes a field does not run either.** The value is stored in plain text, without an error. Encrypt it in the hook or the mapper, or use `insertMany()`.
 - **One call fills one table.** Insert the parents first and give their keys: `{ user: 1, name: 'admin' }`. Never give a related object, not even one that you have loaded. The insert usually fails then. But when the key column holds text, the whole object can be stored in it as JSON.
+- **A collection must be empty.** `MikroRepository` leaves an empty one out. One with items makes the insert fail, because the table has no column for it. An embeddable whose parts have columns of their own makes it fail too.
+- **When a plain field and a relation share a column,** the plain field is stored, and the relation only where the field has no value. For a relation over several columns, give a plain field for each of its columns. Then these fields are stored, whatever the relation holds. When one of them has no value, or the entity has no such field, a key in the relation itself is refused with `ERR_BULK_INSERT_FIELDS`.
 
 ### All rows have the same fields
 
@@ -106,10 +108,14 @@ A field that the table does not have makes `KnexRepository` fail at the first ro
 
 ### Types of values
 
-You can give a `Date`, a `Buffer`, a `bigint`, and an object or an array for a JSON column. A `Date` is stored as `insert()` stores it. Three things need care:
+You can give a `Date`, a `Buffer`, a `bigint`, and an object or an array for a JSON column. A `Date` is stored as `insert()` stores it. With MikroORM, an array for an array property, such as `string[]` or an array of an enum, is stored as `insertMany()` stores it. Seven things need care:
 
+- **With MikroORM on PostgreSQL, `bulkInsert()` does not check the items of an enum array.** An item that the enum does not have is stored, without an error. `insertMany()` refuses it, and so does `bulkInsert()` on SQL Server.
+- **With `KnexRepository` on SQL Server, give a time as a `Date` and not as text.** `BulkLoad` reads a text without a time zone in the time zone of the process. If that is not UTC, another time is stored, without an error.
 - **Give a field one type in all rows.** When a batch on SQL Server has the number `1` and the text `'007'` in one field, the server turns the text into a number and stores `7`.
 - **A text for a JSON column must already be JSON.** `bulkInsert()` writes it as it is.
+- **With MikroORM on SQL Server, an array property takes only simple values,** such as texts and numbers. SQL Server has no arrays, so the items are stored in one text. An array with an object, a `Date`, a `Buffer` or an array in it is refused with `ERR_BULK_INSERT_FIELDS`. Declare such a property as `json`.
+- **With MikroORM on PostgreSQL, a full-text column (`tsvector`) gets other content than with `insertMany()`.** `insertMany()` sends the text through `to_tsvector()`, and `bulkInsert()` does not.
 - **An SQL fragment is not a value.** `raw()` of MikroORM always makes the insert fail. `sql` of Kysely and `knex.raw()` do so with `COPY` and `BulkLoad`.
 
 On SQL Server, use `nvarchar` columns for letters outside the collation of the database.
@@ -119,6 +125,8 @@ On SQL Server, use `nvarchar` columns for letters outside the collation of the d
 ### What stays saved
 
 `COPY` and `BulkLoad` save all rows or none. Batches outside a transaction do not: the batches sent before the error stay in the table. Call `bulkInsert()` inside `scope.transaction()` when you use batches and need all rows or none.
+
+One case stays open outside a transaction. If the connection is lost right after the last row was sent, the caller gets an error, but all rows can be saved. So look into the table before you repeat an import after a lost connection.
 
 ### Which error the caller gets
 
@@ -152,10 +160,11 @@ When `bulkInsert()` fails, it destroys the source. A source that reads from anot
 
 ### What happens to the connection
 
-The next call of the repository works, and you do not have to do anything. Usually the connection stays open and goes back to the pool. SQL Server has two exceptions:
+The next call of the repository works, and you do not have to do anything. Usually the connection stays open and goes back to the pool. SQL Server has three exceptions:
 
 - **`KnexRepository` outside a transaction** closes the connection after a failed `BulkLoad`, and the pool opens another one. Knex logs a warning about it: `Connection Error: closed after a failed bulk insert`.
 - **The server does not answer after a failed load.** `bulkInsert()` waits for the server to end the load, because a rollback sent earlier is refused. After 15 seconds, or after the `timeout` of the strategy when that is longer, it closes the connection and rejects.
+- **A trigger runs `rollback transaction`** during a load with `fireTriggers: true` inside a transaction. SQL Server then refuses everything on this connection, so the toolkit closes it. The whole transaction is lost, also when the load ran in a nested one. With `throw` in the trigger the connection stays open, but the whole transaction is lost too, also from a nested one.
 
 ## Inside a transaction
 

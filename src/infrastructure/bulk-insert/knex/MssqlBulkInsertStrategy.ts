@@ -1,6 +1,7 @@
 import type { Knex } from 'knex'
 import { PassThrough } from 'stream'
 
+import { takeConnection, TPooledConnection } from '../../scope/takeConnection'
 import { IBulkInsertOptions, IBulkInsertStrategy } from '../IBulkInsertStrategy'
 import { assertConnectionUsable, IMssqlBulkLoadFlags, ITediousConnection, normaliseTableKey, prepareBulkLoad } from '../shared/mssqlBulkLoad'
 import { TableCache } from '../shared/TableCache'
@@ -8,10 +9,6 @@ import { TableCache } from '../shared/TableCache'
 import { IMssqlColumnDescriptor, IMssqlSchemaInspector, MssqlSchemaInspector } from './mssql/MssqlSchemaInspector'
 
 const STRATEGY_NAME = 'MssqlBulkInsertStrategy'
-
-interface IKnexPooledConnection extends ITediousConnection {
-  __knex__disposed?: unknown
-}
 
 export interface IMssqlBulkInsertStrategyOptions {
   /**
@@ -108,7 +105,7 @@ export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
       return 0
     }
     const client = knex.client as unknown as Knex.Client
-    const connection = (await client.acquireConnection()) as ITediousConnection
+    const connection = (await takeConnection(knex)) as ITediousConnection
 
     // A transaction-pinned connection belongs to the surrounding
     // `KnexConnectionScope` transaction, not to us: poisoning (closing) it on
@@ -149,7 +146,7 @@ export class MssqlBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
     } catch {
       // The hook is best-effort — never let it shadow the original error.
     }
-    ;(connection as IKnexPooledConnection).__knex__disposed = 'closed after a failed bulk insert'
+    ;(connection as TPooledConnection).__knex__disposed = 'closed after a failed bulk insert'
     try {
       connection.close?.()
     } catch {

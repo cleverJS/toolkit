@@ -25,7 +25,8 @@ import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
 import { detectKyselyDialect, IMikroBulkInsertStrategy, resolveMikroBulkInsertStrategy } from './bulk-insert/mikro'
-import { valueAsSentBy } from './bulk-insert/mikro/valueAsSentBy'
+import { columnsOf, fieldsToInsert } from './bulk-insert/mikro/columnsOfEntity'
+import { dateAsText, valueAsSentBy } from './bulk-insert/mikro/valueAsSentBy'
 import { insertFrom } from './bulk-insert/shared/insertFrom'
 import { assertBatchSize, DEFAULT_BATCH_SIZE, MSSQL_LIMITS } from './bulk-insert/shared/insertLimits'
 import { withRowNumbers } from './insert/withRowNumbers'
@@ -242,7 +243,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
 
     const fields = [select].flat()
-    qb = fields.includes('*') ? qb.selectAll() : qb.select(fields.map((field) => columnOf(field, 'select')))
+    qb = fields.includes('*') ? qb.selectAll() : qb.select([...new Set(fields.map((field) => columnOf(field, 'select')))])
 
     for (const [field, dir] of Object.entries(sort ?? {})) {
       qb = qb.orderBy(columnOf(field, 'sort'), dir)
@@ -262,14 +263,19 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       qb = serializer.serialize(condition, { fieldMapping })(qb)
     }
 
-    const rows = kyselyRows(kysely, qb.compile()) ?? libraryRows(() => qb.stream(), kysely.isTransaction)
+    const query = qb.compile()
+    const platform = this.em.getPlatform()
+    const parameters = query.parameters.map((value) => (value instanceof Date ? dateAsText(platform, value) : value))
+    const rows = kyselyRows(kysely, { ...query, parameters }) ?? libraryRows(() => qb.stream(), kysely.isTransaction)
     return MikroTransactionLevel.openStream(level, rows, this.#rawRowToDomain(propertyColumns), options)
   }
 
   public async bulkInsert(stream: Readable & AsyncIterable<DomainEntity>, options?: IRowStreamOptions): Promise<number> {
     const level = MikroTransactionLevel.of(this.em)
+    const meta = this.em.getMetadata().get(this.config.entityClass) as EntityMetadata
+    const { columnOfField, toRow } = fieldsToInsert(meta)
     const toEntity = (row: DomainEntity): Record<string, unknown> =>
-      this.mapper.toEntity(this.config.hooks?.beforeInsert?.(row) ?? row) as Record<string, unknown>
+      toRow(this.mapper.toEntity(this.config.hooks?.beforeInsert?.(row) ?? row) as Record<string, unknown>)
 
     return insertFrom<DomainEntity, Record<string, unknown>>(
       {
@@ -277,8 +283,9 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
         level,
         toEntity,
         prepare: (first, entities) => {
-          const objectToDBmapping = this.#buildFieldMapping(first)
-          const valueAsSent = valueAsSentBy(this.em.getPlatform(), this.em.getMetadata().get(this.config.entityClass) as EntityMetadata)
+          const given = Object.entries(first).filter(([field, value]) => Object.hasOwn(columnOfField, field) && typeof value !== 'function')
+          const objectToDBmapping = Object.fromEntries(given.map(([field]) => [field, columnOfField[field]]))
+          const valueAsSent = valueAsSentBy(this.em.getPlatform(), meta)
 
           return () => {
             level?.assertOpen()
@@ -474,27 +481,9 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return serializer.serialize(condition, fieldMapping ? { fieldMapping } : undefined)
   }
 
-  #buildFieldMapping(dbEntity: Record<string, unknown>): Record<string, string> {
-    const meta = this.em.getMetadata().get(this.config.entityClass)
-    const mapping: Record<string, string> = {}
-
-    for (const key of Object.keys(dbEntity)) {
-      if (typeof dbEntity[key] === 'function') {
-        continue
-      }
-
-      const prop = meta.props.find((p) => p.name === key)
-      if (!prop) continue
-
-      mapping[key] = (prop.fieldNames as string[] | undefined)?.[0] ?? key
-    }
-
-    return mapping
-  }
-
   #columnsOfProperties(): Record<string, string> {
     const { props } = this.em.getMetadata().get(this.config.entityClass) as EntityMetadata
-    const columns = props.map(({ name, fieldNames }) => [name, (fieldNames as string[] | undefined)?.[0]])
+    const columns = props.map((property) => [property.name, columnsOf(property).at(0)])
     return Object.fromEntries(columns.filter(([, column]) => column)) as Record<string, string>
   }
 
@@ -504,14 +493,18 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
   }
 
   #rawRowToDomain(propertyColumns: Record<string, string>): (rawRow: unknown) => DomainEntity {
-    const dbToEntityMapping = Object.fromEntries(Object.entries(propertyColumns).map(([name, column]) => [column, name]))
+    const propertiesOfColumn = new Map<string, string[]>()
+    for (const [name, column] of Object.entries(propertyColumns)) {
+      propertiesOfColumn.set(column, [...(propertiesOfColumn.get(column) ?? []), name])
+    }
 
     return (rawRow) => {
       // Convert DB row (snake_case) to entity shape (camelCase)
       const entityData: Record<string, unknown> = {}
       for (const [dbField, value] of Object.entries(rawRow as Record<string, unknown>)) {
-        const entityField = dbToEntityMapping[dbField] ?? dbField
-        entityData[entityField] = value
+        for (const entityField of propertiesOfColumn.get(dbField) ?? [dbField]) {
+          entityData[entityField] = value
+        }
       }
 
       // Now convert to domain using the mapper

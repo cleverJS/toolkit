@@ -564,4 +564,28 @@ describe.each(targets.filter(([, database]) => database === 'postgresql'))('Post
     expect(await fraction()).toEqual([{ fraction: '1' }])
     expect(await target.scope.transaction(fraction)).toEqual([{ fraction: '1' }])
   })
+
+  it('rows that take 150 ms each arrive once and in order, and the read ends', async () => {
+    target = await openTarget([library, database])
+
+    const rows = await target.scope.stream(target.raw('select n as id, pg_sleep(0.15)::text as slept from generate_series(1, 5) n'))
+
+    expect((await drain(rows)).map((row) => (row as IRow).id)).toEqual([1, 2, 3, 4, 5])
+    expect(await answerOf(target, server)).toEqual(ANSWERS)
+  })
+
+  it.each<[string, (rows: () => Promise<TRows>) => Promise<unknown>]>([
+    ['read to its end', async (rows) => drain(await rows())],
+    ['stopped early', async (rows) => firstRowOf(await rows())],
+    ['in a transaction', (rows) => target.scope.transaction(async () => drain(await rows()))],
+  ])('a stream %s leaves the settings of the session as they were', async (_how, read) => {
+    target = await openTarget([library, database])
+    const settings = (): Promise<unknown[]> => target.execute("select name, setting from pg_settings where source = 'session' order by name")
+    const before = await settings()
+
+    await read(() => target.scope.stream(target.raw('select n as id from generate_series(1, 5000) n')))
+
+    expect(await settings()).toEqual(before)
+    expect(target.connections).toHaveLength(1)
+  })
 })

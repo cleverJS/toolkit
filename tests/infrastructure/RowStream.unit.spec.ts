@@ -139,6 +139,50 @@ describe('the rows of a stream', () => {
     expect((made.mock.results[0].value as NodeJS.Timeout).hasRef()).toBe(false)
     rows.destroy()
   })
+
+  it('a batch that arrives late gives the reader the whole idle limit again', async () => {
+    vi.useFakeTimers()
+    const batch = gate()
+    const rows = new RowStream(
+      async function* () {
+        await batch.opened
+        yield [1, 2]
+      },
+      { idleMs: 1000 }
+    )
+
+    await vi.advanceTimersByTimeAsync(900)
+    batch.open()
+    await rows.opened()
+    await vi.advanceTimersByTimeAsync(900)
+
+    expect(rows.destroyed).toBe(false)
+    expect(rows.read()).toBe(1)
+
+    const failure = rejectionOf(new Promise((_resolve, reject) => rows.on('error', reject)))
+    await vi.advanceTimersByTimeAsync(1100)
+    expect(await failure).toMatchObject({ code: 'ERR_STREAM_IDLE' })
+  })
+
+  it.each<[string, (rows: RowStream) => Promise<unknown>]>([
+    ['read to its end', (rows) => drain(rows)],
+    [
+      'stopped early',
+      async (rows) => {
+        await rows.opened()
+        rows.destroy()
+        await rows.released
+      },
+    ],
+  ])('a stream that was %s leaves no idle timer behind that keeps it in memory', async (_how, end) => {
+    vi.useFakeTimers()
+    const rows = new RowStream(() => batchesOf([1, 2]), { idleMs: 1000 })
+
+    await end(rows)
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })
 
 describe('the end of the rows of a server cursor', () => {
@@ -248,6 +292,28 @@ describe('the rows of a library stream on another database', () => {
 
     expect(source.read()).toBeLessThanOrEqual(most)
     expect(source.read() === 5000).toBe(isInTransaction)
+  })
+
+  it.each([
+    ['outside a transaction', false],
+    ['inside a transaction', true],
+  ])('stopped early %s: the stream of the library is closed, so its connection goes back', async (_name, isInTransaction) => {
+    const events: string[] = []
+    const rows = new RowStream(
+      libraryRows(async function* () {
+        try {
+          yield* countingSource(5000).open()
+        } finally {
+          events.push('closed')
+        }
+      }, isInTransaction)
+    )
+    await rows.opened()
+
+    rows.destroy()
+    await rows.released
+
+    expect(events).toEqual(['closed'])
   })
 
   it('inside a transaction other calls are refused while it is open, and wait after a stop until the rest is read', async () => {

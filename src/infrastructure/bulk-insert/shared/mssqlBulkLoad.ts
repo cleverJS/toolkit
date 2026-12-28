@@ -33,6 +33,11 @@ export interface ITediousConnection {
   state?: { name?: string }
 }
 
+interface ITransactionConnection extends ITediousConnection {
+  readonly inTransaction?: boolean
+  saveTransaction?(callback: (error?: (Error & { number?: number }) | null) => void, name: string): void
+}
+
 /** tedious BulkLoad behavior flags — see `Options` in `tedious/lib/bulk-load.d.ts`. */
 export interface IMssqlBulkLoadFlags {
   checkConstraints?: boolean
@@ -89,6 +94,8 @@ type TWritingType = TediousDataType & { writeValue?: (...args: unknown[]) => unk
 
 export const ABORT_ANSWER_MS = 15_000
 const INVALID_COLUMN_LENGTH = 4815
+const TRANSACTION_IS_GONE = 3971
+const SAVEPOINT_AFTER_FAILED_LOAD = 'after_failed_load'
 const ROWS_PER_TURN = 250
 const TIME_TYPES = new Set(['DateTime2', 'DateTimeOffset', 'Time'])
 const FULL_TIME_SCALE = 7
@@ -215,6 +222,8 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
         if (stoppedByDriver) {
           failure = reason
         }
+        closeIfTransactionIsGone(connection, settle)
+        return
       }
       settle(rowCount)
     })
@@ -247,6 +256,20 @@ export function runBulkLoad<T>(args: IRunBulkLoadArgs<T>): Promise<number> {
 }
 
 class ColumnError extends Error {}
+
+function closeIfTransactionIsGone(connection: ITransactionConnection, done: () => void): void {
+  if (!connection.inTransaction || !connection.saveTransaction) {
+    done()
+    return
+  }
+  const closeOnError = (error?: (Error & { number?: number }) | null): void => {
+    if (error?.number === TRANSACTION_IS_GONE) {
+      connection.close?.()
+    }
+    done()
+  }
+  connection.saveTransaction(closeOnError, SAVEPOINT_AFTER_FAILED_LOAD)
+}
 
 function optionsOf({ type, options }: IMssqlColumnDescriptor): IMssqlColumnDescriptor['options'] {
   return TIME_TYPES.has(type.name) ? { scale: FULL_TIME_SCALE, ...options } : options

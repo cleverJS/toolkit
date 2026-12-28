@@ -91,9 +91,12 @@ describe.runIf(isSqlServerConfigured())('the server cursor behind scope.stream()
     expect(await drain(await target.scope.stream(sql`exec ss_first_rows ${2}`))).toEqual([{ id: 1 }, { id: 2 }])
   })
 
-  it(
-    'the server makes a keyset of the cursor, and rows are deleted while it is read: they are left out, and the others all arrive',
-    async () => {
+  it.each<[string, number, string, (id: number) => boolean]>([
+    ['rows are deleted', 5000, 'id in (4000, 4500)', (id) => id === 4000 || id === 4500],
+    ['more rows in a row are deleted than one batch holds', 6000, 'id between 2500 and 5500', (id) => id >= 2500 && id <= 5500],
+  ])(
+    'the server makes a keyset of the cursor, and %s while it is read: they are left out, and the others all arrive',
+    async (_name, last, deleted, isDeleted) => {
       await target.execute('select 1 as one')
       const connection = target.connections[0] as Connection
       const send = connection.execSql.bind(connection) as (request: { sqlTextOrProcedure?: string }) => void
@@ -106,15 +109,15 @@ describe.runIf(isSqlServerConfigured())('the server cursor behind scope.stream()
         send(request)
       }
 
-      const rows = await target.scope.stream(target.select({ last: 5000 }))
+      const rows = await target.scope.stream(target.select({ last }))
       const first = rows[Symbol.asyncIterator]()
       await first.next()
       await vi.waitFor(() => expect(rows.readableLength).toBe(500))
-      await server.firstColumn('delete from ss_rows where id in (4000, 4500)')
+      await server.firstColumn(`delete from ss_rows where ${deleted}`)
       const ids = ((await drain({ [Symbol.asyncIterator]: () => first })) as IRow[]).map(({ id }) => id)
 
       expect(changed).toBe(1)
-      expect(ids).toEqual(Array.from({ length: 4999 }, (_value, index) => index + 2).filter((id) => id !== 4000 && id !== 4500))
+      expect(ids).toEqual(Array.from({ length: last - 1 }, (_value, index) => index + 2).filter((id) => !isDeleted(id)))
     },
     TEST_MS
   )

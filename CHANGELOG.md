@@ -57,6 +57,7 @@ Read "Every service", then only the groups of your library and your database. If
 - **`insertMany()` returns a key with a custom type as `insert()` does,** as the value that the type makes for your code. Before, it was the value of the database. Look for code that converts this key itself. This also holds for a `bigint` key that the entity declares as a number: before, it was a text.
 - **An id that you give is no longer dropped.** This is about autoincrement keys in `bulkInsert()`. Before, the toolkit left the id out, and the database chose another one. Now PostgreSQL stores your id, and SQL Server refuses it. Look for rows with an id that you did not mean, such as `id: 0`. With `null` or `undefined` the database still chooses. Only a `BulkLoad` with a `factory` of your own still leaves the id out.
 - **`bulkInsert()` stores a `Date` in the time zone of the MikroORM configuration, as `insert()` does.** By default that is UTC. Before, a `timestamp` column without a time zone on PostgreSQL got the time in the zone of the process. Check this if your process does not run in UTC. Rows that are already stored do not change. A `BulkLoad` with a `factory` does not use this time zone; `tedious` converts the `Date`, as before.
+- **`bulkInsert()` refuses a key in a relation over several columns,** for example `{ shop: ['eu', 'w7'] }`. The code is `ERR_BULK_INSERT_FIELDS`. Before, the whole key could be stored as one text in the first column, without an error. Give a plain field for each column of the relation instead. When all of them have a value, they are stored, whatever the relation holds. An entity with a plain field for only some of the columns is refused too, also with rows from `stream()`. Before, such rows could be stored right. Add the missing fields, or use `insertMany()`.
 - **`bulkInsert()` and `stream()` use the schema that `insert()` uses.** If the entity names none, that is the schema of the `EntityManager` or of the configuration. Before, they used the table that the database found by its bare name, and that could be another one.
 - **`getTable()` returns `schema.table` in that case,** and no longer the bare name. Look for subclasses that put it into their own SQL as `"${this.getTable()}"` or use it as the name of a lock.
 - **An SQL fragment as a value fails with `COPY` and `BulkLoad`,** for example `` sql`now()` `` of Kysely. Batches still run it. Give a value, or [choose the batches](docs/bulk-insert-strategies.md#choose-the-batches).
@@ -101,6 +102,7 @@ Read "Every service", then only the groups of your library and your database. If
   - Outside a transaction, a failed load saves no row, and the load holds one connection until its last row. Both are as described for PostgreSQL above.
   - A number with a fraction for an integer column fails. The batches cut the fraction off.
   - For a column with a default, `undefined` in some rows and a value in others is refused.
+- **An array property takes only simple values in `bulkInsert()`.** An array with an object, a `Date`, a `Buffer` or an array in it is refused with the code `ERR_BULK_INSERT_FIELDS`. An item that the enum of the array does not have is refused too, as by `insertMany()`. Before, a `BulkLoad` with a `factory` stored such arrays as JSON text, and `findAll()` gave back broken items. The batches refused every array. For an array with objects, declare the property as `json`.
 - **Remove a `factory` that you made only to get `BulkLoad`,** and add the line above. With a `factory`, `BulkLoad` still runs only outside a transaction. The changes under "Knex on SQL Server" that name a `factory` then apply to you.
 - **`stream()` is slower:** 200,000 rows took 0.5 s instead of 0.2 s in our measurement. It also no longer shows one moment. When another request changes the column you sort by, a row can be missing or come twice. In return, a lost connection no longer makes it hang or ends the process. For rows that must show one moment, read in a `serializable` transaction.
 
@@ -160,6 +162,8 @@ Transactions:
 - **Knex on SQL Server: a rollback during a running call left the transaction open.** The connection went back to the pool, and later writes on it reported success but were never committed.
 - **Knex on SQL Server: the `isolationLevel` of a transaction stayed on its connection.** Later queries outside a transaction ran with it on that connection, until another transaction changed it. After `serializable`, a slow stream there could make writers wait. Now the connection goes back to the pool with its own level.
 - **Knex: `scope.transaction()` reported success when its callback rejected without a value,** for example through a plain `reject()`, although everything was rolled back. On SQL Server, `null` and an empty text did the same. Now it rejects, also in a nested transaction. When there is no value to pass on, the error is `Transaction rejected with non-error: undefined`.
+- **Knex on SQL Server: `scope.transaction()` could report success although its rows were never committed.** That happened when other code had given the connection back with a transaction still open, for example a plain `knex.transaction()` with parallel calls of which one failed. Now a transaction does not begin on such a connection, and the pool replaces it. Single calls outside a transaction can still lose their rows in this way. See [Connections with an open transaction in the pool](docs/transactions.md#connections-with-an-open-transaction-in-the-pool).
+- **Knex on SQL Server: a trigger that rolled the transaction back during a `BulkLoad` broke the connection.** Every later call on it failed with error 3971. This needs `fireTriggers: true` and a transaction. Now the toolkit closes the connection.
 - **PostgreSQL: a `bulkInsert()` that was not awaited could keep its rows** although the transaction rolled back.
 - **MikroORM: a transaction kept in memory everything that its repository calls had read,** until it ended: about 80 MB after 20,000 reads. Now only the results that your code still holds stay in memory.
 
@@ -170,6 +174,10 @@ Values that `bulkInsert()` stored wrong. The first three hold for `KnexRepositor
 - **SQL Server: a value was lost with `BulkLoad`** when the names of two columns differ only in upper and lower case.
 - **MikroORM on SQL Server: a time in a `datetime2` column was up to 2 ms off** in batches.
 - **MikroORM on PostgreSQL: an empty array for a JSON column was stored as `{}`** in batches, and any other array was refused.
+- **MikroORM: a column that a plain field and a relation share was stored as `NULL`,** when the relation was declared after the field and had no value. `bulkInsert()` reported success. This concerns relations over several columns, and fields with `persist: false` beside a relation. Now the value of the plain field is stored.
+- **MikroORM on SQL Server: an array for a property such as `string[]` was stored as JSON text** by a `BulkLoad` with a `factory`, and `findAll()` gave back broken items. The batches refused it. Now it is stored as `insertMany()` stores it.
+- **MikroORM on SQL Server: `true` and `false` in a JSON column were stored as `1` and `0`.**
+- **MikroORM: the options `trim`, `lowercase` and `uppercase` of a text property had no effect in `bulkInsert()`.** The text was stored as it was given.
 
 Bulk inserts and large inserts:
 
@@ -183,6 +191,7 @@ Bulk inserts and large inserts:
 - **Knex on SQL Server: after a failed `BulkLoad` outside a transaction, the next query could hang.** The pool now replaces the connection. Knex logs one warning for it: `Connection Error: closed after a failed bulk insert`.
 - **Knex on SQL Server: when the source, the hook or the mapper failed during a `BulkLoad`,** the transaction stayed open with its locks. Now it is rolled back.
 - **SQL Server: a value that `BulkLoad` refuses** gives an error with the column and the reason. Before, the error could be a bare `AbortError`.
+- **MikroORM: `bulkInsert()` failed for every entity with a one-to-many or many-to-many collection,** when the mapper created the entity object. Now an empty collection is left out. One with items still makes the insert fail, because `bulkInsert()` fills only one table.
 - **A failed `bulkInsert()` now closes the stream that you passed.** Before, a stream that read from another database could keep its connection.
 - **MikroORM with a `factory`:** an unusable connection is now given back to `release()`, and an error of `release()` no longer hides the result of the load.
 - **A long `bulkInsert()` no longer blocks the process** when all rows are in memory already.
@@ -192,6 +201,9 @@ Streams and the rest:
 - **A `stream()` could hang when the connection to the database was lost.** Now it ends with an error.
 - **Knex on SQL Server: after a `stream()` that was stopped early, the next query could hang.** A slow reader also made Knex collect the rows in memory.
 - **`MikroRepository.stream()` failed with a paginator on SQL Server,** and with a `TypeError` for an entity that has a one-to-many relation. Both work now. The rows come without the filters of MikroORM, also without those that are on by default. See the warning in [Stream one table](docs/streams.md#stream-one-table).
+- **`MikroRepository.stream()` with a `Date` in the `condition` could give other rows than `findAll()`.** On SQL Server, a comparison with a `datetime2` column was up to 2 ms off. On PostgreSQL, one with a `timestamp` column without a time zone was off by the time zone of the process. Now both methods find the same rows.
+- **`MikroRepository.stream()` left a plain field without a value when a relation shares its column.** The value came only under the name of the relation, or the other way round. Now both names have it.
+- **`MikroRepository.stream()` gave a column under a wrong name when an embeddable in a JSON column has a part of the same name.** For example, `street` came as `previous~street`. Now it has its own name.
 - **Named imports from an ES module failed when the service started,** for example `import { Paginator } from '@cleverjs/toolkit'`.
 - **Knex on MySQL logged a warning at each write** of `KnexRepository`.
 

@@ -285,6 +285,7 @@ These rules hold for `updateOne()`, `updateById()` and `update()`:
 
 - **`undefined` leaves the column as it is, and `null` writes `NULL`.**
 - **Data without any field to write** makes `KnexRepository` throw `Empty .update() call detected!`. `MikroRepository` changes nothing: `update()` returns `0`, and the other two return the row as it is.
+- **`onUpdate` of a MikroORM entity runs in `updateOne()` and `updateById()`, but not in `update()`.** In the first two it also replaces a value that you give for the field. To set a field such as `modifiedAt` the same way in all three, use the [`beforeUpdate` hook](#repository-hooks) in place of `onUpdate`.
 
 ### Primary keys
 
@@ -540,6 +541,7 @@ For the code that calls the repository, this means:
 
 - **Outside a transaction,** a repository write does not save it. This is so for an entity from `scope.getConnection().findOne(...)` that you change, and for a new one from `em.create(...)`.
 - **Inside `scope.transaction()`,** MikroORM saves it at the commit, after the writes of the repositories. An entity that you loaded through `scope.getConnection()` before the transaction and changed inside it is saved too. Do not save the same change through a repository as well, or it is saved twice.
+- **After a rollback,** such an entity keeps the change, and the next `scope.transaction()` of the same request saves it. Load the entity again before you go on, for example when you write an error log after a failed transaction.
 
 ## Rare cases
 
@@ -554,11 +556,17 @@ This is about `MikroRepository` and data with a relation, such as `novels.insert
 - **A domain class with `#private` fields cannot carry a relation in an insert.** The write can fail with `Cannot read private member`, because the repository copies the object. Use TypeScript `private`, or pass a plain object.
 - **A related entity that is new and has no key is passed on as it is.** When the write fails, this object keeps an id and counts as saved. A second try with it then fails on the foreign key. Create the object again, or save it in its own call first.
 
-`bulkInsert()` does not take a related entity: give it the key. `update()` does not replace related entities either. For a polymorphic relation, it writes the id into the type column, so use `updateOne()` or `updateById()` there.
+`bulkInsert()` does not take a related entity: give it the key. To use one mapper for `insertMany()` too, declare the relation with `mapToPk: true`. Then both methods take the key. A relation over several columns also needs a plain field for each column, see [What the rows must look like](bulk-insert.md#what-the-rows-must-look-like). Without `mapToPk: true`, `insertMany()` needs a reference such as `ref(writer)`, and fails for a plain key when the mapper creates the entity object. `update()` does not replace related entities either. For a polymorphic relation, it writes the id into the type column, so use `updateOne()` or `updateById()` there.
 
 ### Subscribers of MikroORM
 
 A subscriber gets the `EntityManager` of the repository call as `args.em`. Reads through it, and rows added in `onFlush`, work inside and outside a transaction.
+
+**A handler of a transaction event must catch its own errors,** for example when it sends a message after the commit. An error in `afterTransactionCommit` makes `scope.transaction()` reject, although everything is saved. An error in `afterTransactionStart` or `beforeTransactionRollback` keeps the connection for ever, and its locks too.
+
+### A backslash at the end of a line on SQL Server
+
+`MikroRepository` loses a backslash at the end of a line, together with the line break, for example in a shell script that is stored as text. This happens in `insert()`, `insertMany()` and all updates, because MikroORM writes the value into the text of the statement. `bulkInsert()` stores it correctly.
 
 ### A connection scope of your own
 

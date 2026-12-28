@@ -56,7 +56,7 @@ There is no `unlock()`. The database releases the lock when the outermost transa
 
 ## Choose the name and the options
 
-**The name** is 1 to 255 characters long, and it is shared by the whole database. Start it with what it protects, such as `team_owners:42`, so that two parts of the system do not block each other by accident. Names are compared exactly, including case and spaces.
+**The name** is 1 to 255 characters long, and it is shared by the whole database. Start it with what it protects, such as `team_owners:42`, so that two parts of the system do not block each other by accident. Names are compared exactly, including case and spaces. Only spaces at the end do not count on SQL Server.
 
 Prefer an id to an e-mail address in the name. The name is not in the SQL text, but it can reach a log: when the service logs the whole `LockNotGrantedError`, or when PostgreSQL logs statements with their parameters.
 
