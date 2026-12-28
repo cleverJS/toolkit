@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [4.1.0] - Unreleased
+## [4.1.0] - 2026-12-28
 
 `bulkInsert()` of `MikroRepository` now uses the bulk load of the database, also inside a transaction. That is several times faster than the batches of 4.0.0. An `insertMany()` that you await saves all rows or none, and with MikroORM on SQL Server it no longer returns ids of other rows. Streams no longer hang when a connection is lost, and `scope.stream()` reads a query of your own row by row. New are also named locks and functions that recognize database errors.
 
