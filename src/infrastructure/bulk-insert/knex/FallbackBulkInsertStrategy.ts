@@ -1,7 +1,9 @@
 import type { Knex } from 'knex'
 import { PassThrough } from 'stream'
 
+import { knexDialectOf } from '../../knexDialect'
 import { IBulkInsertOptions, IBulkInsertStrategy } from '../IBulkInsertStrategy'
+import { maxRowsPerInsert } from '../shared/insertLimits'
 
 const DANGEROUS_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -18,6 +20,7 @@ export class FallbackBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
 
   public async execute<T>(knex: Knex, stream: PassThrough & AsyncIterable<T>, options: IBulkInsertOptions): Promise<number> {
     const { table, objectToDBmapping } = options
+    const batchSize = Math.min(this.batchSize, maxRowsPerInsert(knexDialectOf(knex), Object.keys(objectToDBmapping).length))
 
     let totalRows = 0
     let batch: any[] = []
@@ -25,7 +28,7 @@ export class FallbackBulkInsertStrategy implements IBulkInsertStrategy<Knex> {
     for await (const item of stream) {
       batch.push(item)
 
-      if (batch.length >= this.batchSize) {
+      if (batch.length >= batchSize) {
         const rowsInserted = await this.insertBatch(knex, table, batch, objectToDBmapping)
         totalRows += rowsInserted
         batch = []

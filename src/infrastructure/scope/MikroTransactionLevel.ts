@@ -1,12 +1,13 @@
 import { DriverException, type EntityManager } from '@mikro-orm/core'
 
+import { callAfterEnd } from './refusals'
 import { TransactionLevel } from './TransactionLevel'
 
 export class MikroTransactionLevel extends TransactionLevel {
   static readonly #byContext = new WeakMap<object, MikroTransactionLevel>()
 
-  readonly #forks: EntityManager[] = []
-  #context?: object
+  readonly #forks: WeakRef<EntityManager>[] = []
+  #hasEnded = false
 
   public static of(em: EntityManager): MikroTransactionLevel | undefined {
     const context = em.getTransactionContext<object>()
@@ -14,14 +15,35 @@ export class MikroTransactionLevel extends TransactionLevel {
   }
 
   public bind(transactionEm: EntityManager): void {
-    this.#context = transactionEm.getTransactionContext<object>()
-    if (this.#context) {
-      MikroTransactionLevel.#byContext.set(this.#context, this)
+    const context = transactionEm.getTransactionContext<object>()
+    if (context) {
+      MikroTransactionLevel.#byContext.set(context, this)
     }
   }
 
+  public assertOpen(): void {
+    if (this.#hasEnded) {
+      throw callAfterEnd()
+    }
+  }
+
+  public override run<T>(callback: () => Promise<T>): Promise<T> {
+    return super.run(async () => {
+      try {
+        return await callback()
+      } finally {
+        this.#hasEnded = true
+      }
+    })
+  }
+
+  public override async runBulkInsert<T>(insert: () => Promise<T>): Promise<T> {
+    this.assertOpen()
+    return super.runBulkInsert(insert)
+  }
+
   public adopt(fork: EntityManager): void {
-    this.#forks.push(fork)
+    this.#forks.push(new WeakRef(fork))
   }
 
   public failOnDatabaseError(error: unknown): void {
@@ -31,14 +53,14 @@ export class MikroTransactionLevel extends TransactionLevel {
   }
 
   public close(outer: EntityManager): void {
-    if (this.#context) {
-      MikroTransactionLevel.#byContext.delete(this.#context)
-    }
     const outerContext = outer.getTransactionContext<object>()
     const outerLevel = MikroTransactionLevel.of(outer)
-    for (const fork of this.#forks.splice(0)) {
-      fork.setTransactionContext(outerContext)
-      outerLevel?.adopt(fork)
+    for (const reference of this.#forks.splice(0)) {
+      const fork = reference.deref()
+      if (fork) {
+        fork.setTransactionContext(outerContext)
+        outerLevel?.adopt(fork)
+      }
     }
   }
 

@@ -41,7 +41,12 @@ export interface IKnexLedger {
   sent: IStatement[]
 }
 
-function connectionConfig(database: TDatabase, mssqlOptions: Record<string, unknown>): Knex.Config {
+export function connectionConfig(
+  database: TDatabase,
+  mssqlOptions: Record<string, unknown> = {},
+  poolSize = 1,
+  postgresOptions: Record<string, unknown> = {}
+): Knex.Config {
   if (database === 'mssql') {
     return {
       client: 'mssql',
@@ -53,7 +58,7 @@ function connectionConfig(database: TDatabase, mssqlOptions: Record<string, unkn
         database: process.env.MSSQL_DB || 'test_db',
         options: { trustServerCertificate: true, ...mssqlOptions },
       },
-      pool: { min: 0, max: 4 },
+      pool: { min: 0, max: poolSize },
     } as Knex.Config
   }
   return {
@@ -64,14 +69,15 @@ function connectionConfig(database: TDatabase, mssqlOptions: Record<string, unkn
       user: process.env.POSTGRES_USER || 'test_db',
       password: process.env.POSTGRES_PASSWORD || 'test_db',
       database: process.env.POSTGRES_DB || 'test_db',
+      ...postgresOptions,
     },
-    pool: { min: 0, max: 4 },
+    pool: { min: 0, max: poolSize },
   }
 }
 
-export function connectKnexLedger(database: TDatabase, mssqlOptions: Record<string, unknown> = {}): IKnexLedger {
+export function connectKnexLedger(database: TDatabase, mssqlOptions: Record<string, unknown> = {}, poolSize = 4): IKnexLedger {
   const sent: IStatement[] = []
-  const db = knex(connectionConfig(database, mssqlOptions))
+  const db = knex(connectionConfig(database, mssqlOptions, poolSize))
   db.on('query', (query: { sql: string; bindings?: unknown[] }) => sent.push({ sql: query.sql, bindings: query.bindings ?? [] }))
 
   const conditionRegistry = new ConditionAdapterRegistry()

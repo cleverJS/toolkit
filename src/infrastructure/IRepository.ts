@@ -1,10 +1,15 @@
 import { Condition } from '@cleverjs/condition-builder'
-import { PassThrough } from 'stream'
+import { Readable } from 'stream'
 
 import { PropertySchema } from '../utils/types/types'
 
 import { TPrimaryKeyPayload } from './primary-key'
+import type { IRowStreamOptions } from './stream/RowStream'
 import { IFindAll, IFindAllWithSelect } from './types'
+
+export interface IInsertManyOptions {
+  batchSize?: number
+}
 
 export interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity = never> {
   readonly primary?: string[]
@@ -28,9 +33,9 @@ export interface IRepository<DomainEntity = any, PrimaryKey extends keyof Domain
   delete(condition: Condition): Promise<number>
   /** delete by primary key — same payload rules as findById. Returns the number of deleted rows (0 or 1). */
   deleteById(id: TPrimaryKeyPayload): Promise<number>
-  insertMany<R = any[]>(items: Omit<DomainEntity, PrimaryKey>[]): Promise<R>
-  bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number>
-  stream<R>(payload: IFindAllWithSelect): PassThrough & AsyncIterable<R>
+  insertMany<R = any[]>(items: Omit<DomainEntity, PrimaryKey>[], options?: IInsertManyOptions): Promise<R>
+  bulkInsert(stream: Readable & AsyncIterable<DomainEntity>): Promise<number>
+  stream<R>(payload: IFindAllWithSelect, options?: IRowStreamOptions): Readable & AsyncIterable<R>
 }
 
 export interface IMapper<DomainEntity, DBEntity> {

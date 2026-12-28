@@ -7,6 +7,7 @@ export {
   ITediousConnection,
   ITediousConnectionFactory,
 } from './MssqlBulkLoadBulkInsertStrategy'
+export { allowBulkLoad } from './allowBulkLoad'
 export { KyselyMssqlSchemaInspector } from './KyselyMssqlSchemaInspector'
 export { detectKyselyDialect, KyselyDialect } from './detectKyselyDialect'
 export { resolveMikroBulkInsertStrategy, IMikroBulkInsertResolverDeps } from './resolveMikroBulkInsertStrategy'

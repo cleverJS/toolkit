@@ -69,6 +69,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'pnpm'
+          registry-url: https://npm.pkg.github.com/
       - name: Install dependencies (immutable)
         run: pnpm install --frozen-lockfile
       - name: Typecheck
@@ -91,6 +92,10 @@ jobs:
         run: pnpm run build
       - name: Verify optional peer dependency contract
         run: pnpm run check:peers
+      - name: Verify named imports from ESM
+        run: pnpm run check:esm
+      - name: Verify the types of the streams
+        run: pnpm run check:types
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:

@@ -4,10 +4,12 @@ import {
   EntityClass,
   EntityDTO,
   EntityManager,
+  EntityMetadata,
   EntityName,
   EntityRepository,
   FilterQuery,
   FromEntityType,
+  isRaw,
   Primary,
   Reference,
   Utils,
@@ -16,18 +18,24 @@ import {
 import type { FindAllOptions } from '@mikro-orm/core/drivers/IDatabaseDriver'
 import type { EntityData } from '@mikro-orm/core/typings'
 import type { Kysely, SelectQueryBuilder } from 'kysely'
-import { PassThrough, pipeline, Transform } from 'stream'
+import { Readable } from 'stream'
 
 import { isPlainObject, removeUndefined } from '../utils/helpers/object'
-import { peekAndReplayStream } from '../utils/helpers/streams'
 import { Paginator } from '../utils/Paginator'
 import { PropertySchema } from '../utils/types/types'
 
-import { IMikroBulkInsertStrategy, KyselyChunkedBulkInsertStrategy } from './bulk-insert/mikro'
-import { IMapper, IRepository, IRepositoryHooks } from './IRepository'
+import { detectKyselyDialect, IMikroBulkInsertStrategy, resolveMikroBulkInsertStrategy } from './bulk-insert/mikro'
+import { columnsOf, fieldsToInsert } from './bulk-insert/mikro/columnsOfEntity'
+import { dateAsText, valueAsSentBy } from './bulk-insert/mikro/valueAsSentBy'
+import { insertFrom } from './bulk-insert/shared/insertFrom'
+import { assertBatchSize, DEFAULT_BATCH_SIZE, MSSQL_LIMITS } from './bulk-insert/shared/insertLimits'
+import { withRowNumbers } from './insert/withRowNumbers'
+import { IInsertManyOptions, IMapper, IRepository, IRepositoryHooks } from './IRepository'
 import { buildPrimaryKeyCondition, TPrimaryKeyPayload } from './primary-key'
 import { IConnectionScope } from './scope'
 import { MikroTransactionLevel } from './scope/MikroTransactionLevel'
+import { kyselyRows } from './stream/kyselyRows'
+import { IRowStreamOptions, libraryRows } from './stream/RowStream'
 import { IFindAll, IFindAllWithSelect } from './types'
 
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/
@@ -40,11 +48,9 @@ export interface IMikroRepositoryConfig<DBEntity extends BaseEntity = any, Domai
   conditionRegistry: ConditionAdapterRegistry
   hooks?: IRepositoryHooks<DomainEntity>
   /**
-   * Bulk insert backend. Defaults to `KyselyChunkedBulkInsertStrategy` (multi-row INSERT via
-   * Kysely, transactional). For high-throughput loads of millions of rows, pass
-   * `PostgresCopyBulkInsertStrategy` configured with the same `pg.Pool` that MikroORM uses
-   * (via `driverOptions: new PostgresDialect({ pool })`) — it pipes rows through
-   * `COPY ... FROM STDIN` and falls back to chunked INSERT inside MikroORM transactions.
+   * Bulk insert backend. Defaults to what `resolveMikroBulkInsertStrategy()` picks for the database:
+   * `PostgresCopyBulkInsertStrategy` on PostgreSQL, `MssqlBulkLoadBulkInsertStrategy` on SQL Server,
+   * `KyselyChunkedBulkInsertStrategy` elsewhere.
    */
   bulkInsertStrategy?: IMikroBulkInsertStrategy
 }
@@ -54,6 +60,8 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
   TPrimaryKey
 > {
   public readonly primary?: string[]
+
+  #resolvedBulkInsertStrategy?: IMikroBulkInsertStrategy
 
   public constructor(
     protected readonly scope: IConnectionScope<EntityManager>,
@@ -70,7 +78,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
 
   public async count(condition?: Condition): Promise<number> {
     const filter = this.#serializeCondition(condition)
-    return this.#inOwnFork((repository) => repository.count(filter))
+    return this.#inOwnFork((repository) => repository.count(filter, { cache: false }))
   }
 
   public async delete(condition: Condition): Promise<number> {
@@ -151,9 +159,10 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
     const cleanedEntity = removeUndefined(updateEntity)
     const filter = this.#serializeCondition(condition)
+    const readToWrite = { ...this.#buildFindOptions(filter, undefined, undefined, 2), connectionType: 'write', disableIdentityMap: false }
 
     const item = await this.#inOwnFork(async (repository, em) => {
-      const items = await repository.findAll(this.#buildFindOptions(filter, undefined, undefined, 2) as any)
+      const items = await repository.findAll(readToWrite as any)
 
       if (!items.length) {
         throw new Error('Entity to update not found')
@@ -190,7 +199,11 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return this.#inOwnFork((repository) => repository.nativeUpdate(filter, cleanedEntity))
   }
 
-  public async insertMany<R = PrimaryKey[]>(items: Omit<DomainEntity, TPrimaryKey>[]): Promise<R> {
+  public async insertMany<R = PrimaryKey[]>(
+    items: Omit<DomainEntity, TPrimaryKey>[],
+    { batchSize = DEFAULT_BATCH_SIZE }: IInsertManyOptions = {}
+  ): Promise<R> {
+    assertBatchSize(batchSize)
     if (!items.length) {
       return [] as R
     }
@@ -198,20 +211,19 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     const processed = this.config.hooks?.beforeInsert
       ? items.map((i) => this.config.hooks!.beforeInsert!(i as DomainEntity) as Omit<DomainEntity, TPrimaryKey>)
       : items
-    // MikroORM's insertMany() requires MikroEntity[] or RequiredEntityData[], but our mapper returns Partial<EntityDTO>[]
-    // We use type assertion because at runtime the mapper provides the correct structure
-    const nextEntities = await this.#inOwnFork((repository, em) =>
-      repository.insertMany(processed.map((i) => this.mapper.toEntity(this.#withOwnReferences(em, i as DomainEntity))))
-    )
+    const keys = await this.#inOwnFork((_repository, em) => {
+      const rows = processed.map((i) => this.mapper.toEntity(this.#withOwnReferences(em, i as DomainEntity)))
+      const usesOutput = em.getPlatform().usesOutputStatement()
+      const own = usesOutput && !this.#haveKeys(rows) ? withRowNumbers(em) : em
+      const partSize = usesOutput ? Math.min(batchSize, MSSQL_LIMITS.rows) : batchSize
+      const send = (sender: EntityManager): Promise<PrimaryKey[]> => this.#sendParts(sender, rows, partSize)
+      return rows.length > 1 && !this.scope.isInTransaction() ? own.transactional(send, { clear: true }) : send(own)
+    })
 
-    if (!nextEntities.length) {
-      return [] as R
-    }
-
-    return nextEntities as R
+    return keys as R
   }
 
-  public stream<R>(payload: IFindAllWithSelect): PassThrough & AsyncIterable<R> {
+  public stream<R>(payload: IFindAllWithSelect, options?: IRowStreamOptions): Readable & AsyncIterable<R> {
     const { select = '*', paginator, condition, sort } = payload
 
     if (paginator && !sort) {
@@ -219,98 +231,79 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     }
 
     const level = MikroTransactionLevel.of(this.em)
-    level?.refuseCallIfFailed()
     const kysely = this.getKysely()
     const table = this.getTable()
     let qb = kysely.selectFrom(table) as SelectQueryBuilder<any, string, any>
 
-    const mappedSelect = this.#mapSelect(select)
-    if (mappedSelect === '*' || (Array.isArray(mappedSelect) && mappedSelect.includes('*'))) {
-      qb = qb.selectAll()
-    } else if (Array.isArray(mappedSelect)) {
-      for (const field of mappedSelect) {
-        MikroRepository.#validateIdentifier(field, 'select')
-      }
-      qb = qb.select(mappedSelect)
-    } else {
-      MikroRepository.#validateIdentifier(mappedSelect, 'select')
-      qb = qb.select([mappedSelect])
+    const propertyColumns = this.#columnsOfProperties()
+    const fieldMapping = this.#columnsOfFields(propertyColumns)
+    const columnOf = (field: string, context: string): string => {
+      const column = fieldMapping[field] ?? field
+      MikroRepository.#validateIdentifier(column, context)
+      return column
     }
 
-    if (sort) {
-      for (const [field, dir] of Object.entries(sort)) {
-        const mapped = this.#mapField(field)
-        MikroRepository.#validateIdentifier(mapped, 'sort')
-        qb = qb.orderBy(mapped, dir)
-      }
+    const fields = [select].flat()
+    qb = fields.includes('*') ? qb.selectAll() : qb.select([...new Set(fields.map((field) => columnOf(field, 'select')))])
+
+    for (const [field, dir] of Object.entries(sort ?? {})) {
+      qb = qb.orderBy(columnOf(field, 'sort'), dir)
     }
 
     if (paginator) {
-      if (paginator.getLimit()) qb = qb.limit(paginator.getLimit())
-      if (paginator.getOffset()) qb = qb.offset(paginator.getOffset())
+      if (detectKyselyDialect(kysely) === 'mssql') {
+        qb = qb.offset(paginator.getOffset()).fetch(paginator.getLimit())
+      } else {
+        if (paginator.getLimit()) qb = qb.limit(paginator.getLimit())
+        if (paginator.getOffset()) qb = qb.offset(paginator.getOffset())
+      }
     }
 
     if (condition) {
       const serializer = this.config.conditionRegistry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY)
-      const fieldMapping = this.mapper.getFieldMapping()
-      const applier = serializer.serialize(condition, fieldMapping ? { fieldMapping } : undefined)
-      qb = applier(qb)
+      qb = serializer.serialize(condition, { fieldMapping })(qb)
     }
 
-    const passThrough = new PassThrough({ objectMode: true })
-    const transformToDomain = this.#createDomainStreamFromRawData()
-    // pipeline (unlike .pipe) propagates the pump's destroy(err) below to the
-    // destination, so consumers see the failure instead of the process
-    // crashing on an unhandled 'error' event.
-    pipeline(passThrough, transformToDomain, () => {
-      // Errors surface on the destroyed destination stream; nothing to do here.
-    })
-
-    MikroTransactionLevel.pumpRows(level, () => qb.stream(), passThrough, transformToDomain)
-
-    return transformToDomain
+    const query = qb.compile()
+    const platform = this.em.getPlatform()
+    const parameters = query.parameters.map((value) => (value instanceof Date ? dateAsText(platform, value) : value))
+    const rows = kyselyRows(kysely, { ...query, parameters }) ?? libraryRows(() => qb.stream(), kysely.isTransaction)
+    return MikroTransactionLevel.openStream(level, rows, this.#rawRowToDomain(propertyColumns), options)
   }
 
-  public async bulkInsert(stream: PassThrough & AsyncIterable<DomainEntity>): Promise<number> {
-    const level = await this.#admitCall()
-    let first: DomainEntity
-    let replayStream: PassThrough
+  public async bulkInsert(stream: Readable & AsyncIterable<DomainEntity>, options?: IRowStreamOptions): Promise<number> {
+    const level = MikroTransactionLevel.of(this.em)
+    const meta = this.em.getMetadata().get(this.config.entityClass) as EntityMetadata
+    const { columnOfField, toRow } = fieldsToInsert(meta)
+    const toEntity = (row: DomainEntity): Record<string, unknown> =>
+      toRow(this.mapper.toEntity(this.config.hooks?.beforeInsert?.(row) ?? row) as Record<string, unknown>)
 
-    try {
-      const result = await peekAndReplayStream<DomainEntity>(stream)
-      first = result.first
-      replayStream = result.replayStream
-    } catch (error) {
-      if (error instanceof Error && error.message === 'Stream is empty') {
-        return 0
-      }
-      throw error
-    }
+    return insertFrom<DomainEntity, Record<string, unknown>>(
+      {
+        source: stream,
+        level,
+        toEntity,
+        prepare: (first, entities) => {
+          const given = Object.entries(first).filter(([field, value]) => Object.hasOwn(columnOfField, field) && typeof value !== 'function')
+          const objectToDBmapping = Object.fromEntries(given.map(([field]) => [field, columnOfField[field]]))
+          const valueAsSent = valueAsSentBy(this.em.getPlatform(), meta)
 
-    if (!first) {
-      return 0
-    }
-
-    // Apply hook to peeked item so field mapping includes hook-added fields
-    const sample = this.config.hooks?.beforeInsert?.(first) ?? first
-
-    // Build field mapping from entity properties to DB columns from one sample row;
-    // the same mapping applies to the whole stream.
-    const objectToDBmapping = this.#buildFieldMapping(sample)
-    const entityStream = this.#createEntityStream(replayStream)
-
-    const strategy = this.config.bulkInsertStrategy ?? MikroRepository.#defaultBulkInsertStrategy
-
-    return MikroRepository.#reportingFailure(
-      () =>
-        strategy.execute({
-          kysely: this.getKysely(),
-          isInTransaction: this.em.isInTransaction(),
-          table: this.getTable(),
-          stream: entityStream,
-          objectToDBmapping,
-        }),
-      (error) => level?.fail(error)
+          return () => {
+            level?.assertOpen()
+            const kysely = this.getKysely()
+            const strategy = this.config.bulkInsertStrategy ?? (this.#resolvedBulkInsertStrategy ??= resolveMikroBulkInsertStrategy({ kysely }))
+            return strategy.execute({
+              kysely,
+              isInTransaction: this.em.isInTransaction(),
+              table: this.getTable(),
+              stream: entities,
+              objectToDBmapping,
+              valueAsSent,
+            })
+          }
+        },
+      },
+      options
     )
   }
 
@@ -319,13 +312,14 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
   }
 
   protected getTable(): string {
-    const meta = this.em.getMetadata().get(this.config.entityClass)
-    // Qualify with the schema when the entity declares a concrete one, so
-    // bulkInsert targets the right relation instead of whatever the search_path
-    // resolves. Consumers (Kysely, the COPY builder, SQL Server) all parse
-    // `schema.table`. MikroORM's `'*'` is a runtime-resolved wildcard schema,
-    // not a literal — skip it and fall back to the bare table name.
-    return meta.schema && meta.schema !== '*' ? `${meta.schema}.${meta.tableName}` : meta.tableName
+    const meta = this.em.getMetadata().get(this.config.entityClass) as EntityMetadata
+    // Qualify with the schema that `insert()` writes to: the one of the entity,
+    // else of the EntityManager, else of the configuration. Consumers (Kysely,
+    // the COPY builder, SQL Server) all parse `schema.table`. MikroORM leaves
+    // the default schema of the database out of its statements.
+    const schema = this.em.getDriver().getSchemaName(meta, { schema: this.em.schema })
+    const isNamed = schema === meta.schema || schema !== this.em.getPlatform().getDefaultSchemaName()
+    return schema && isNamed ? `${schema}.${meta.tableName}` : meta.tableName
   }
 
   // The new MikroORM 7 typing folds in a `WithUsingOptions` conditional over `IndexName<Entity>`,
@@ -337,7 +331,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     paginator?: Paginator,
     limit?: number
   ): FindAllOptionsArg<DBEntity> {
-    const options: Record<string, unknown> = {}
+    const options: Record<string, unknown> = { cache: false }
 
     if (sort) {
       const orderBy: Record<string, 'asc' | 'desc'> = {}
@@ -411,6 +405,38 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return result
   }
 
+  async #sendParts(em: EntityManager, rows: DBEntity[], partSize: number): Promise<PrimaryKey[]> {
+    const level = MikroTransactionLevel.of(em)
+    const keys: PrimaryKey[] = []
+    for (let from = 0; from < rows.length; from += partSize) {
+      const part = rows.slice(from, from + partSize)
+      const send = (): Promise<unknown[]> => em.getRepository(this.config.entityClass).insertMany(part)
+      const sent = await (from > 0 ? MikroTransactionLevel.reportingFailure(level, send) : send())
+      for (const [index, key] of sent.entries()) {
+        const row = part.at(index)
+        keys.push((Utils.isEntity<DBEntity>(row) ? this.#keyOf(row) : key) as PrimaryKey)
+      }
+    }
+    return keys
+  }
+
+  #haveKeys(rows: DBEntity[]): boolean {
+    const { primaryKeys } = this.em.getMetadata().get(this.config.entityClass)
+    return rows.every((row) => primaryKeys.every((name) => row[name] != null && !isRaw(row[name])))
+  }
+
+  #keyOf(entity: DBEntity): unknown {
+    const { primaryKeys } = this.em.getMetadata().get(this.config.entityClass)
+    const parts = primaryKeys.map((name): [string, unknown] => [name, MikroRepository.#plainKey(entity[name])])
+    return parts.length > 1 ? Object.fromEntries(parts) : parts[0][1]
+  }
+
+  static #plainKey(value: unknown): unknown {
+    const target: unknown = Reference.isReference(value) ? value.unwrap() : value
+    const key: unknown = Utils.isEntity<object>(target, true) ? wrap(target, true).getPrimaryKey() : target
+    return typeof key === 'bigint' ? String(key) : (key ?? null)
+  }
+
   #withOwnReferences<T>(em: EntityManager, data: T): T {
     let changed = false
     const properties = Object.entries(data as Record<string, unknown>).map(([key, value]): [string, PropertyDescriptor] => {
@@ -456,90 +482,36 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
     return serializer.serialize(condition, fieldMapping ? { fieldMapping } : undefined)
   }
 
-  #buildFieldMapping(item: DomainEntity): Record<string, string> {
-    const dbEntity = this.mapper.toEntity(item)
-    const meta = this.em.getMetadata().get(this.config.entityClass)
-    const mapping: Record<string, string> = {}
+  #columnsOfProperties(): Record<string, string> {
+    const { props } = this.em.getMetadata().get(this.config.entityClass) as EntityMetadata
+    const columns = props.map((property) => [property.name, columnsOf(property).at(0)])
+    return Object.fromEntries(columns.filter(([, column]) => column)) as Record<string, string>
+  }
 
-    for (const key of Object.keys(dbEntity)) {
-      if (typeof (dbEntity as Record<string, unknown>)[key] === 'function') {
-        continue
+  #columnsOfFields(propertyColumns: Record<string, string>): Record<string, string> {
+    const renamed = Object.entries(this.mapper.getFieldMapping() ?? {}).map(([field, name]) => [field, propertyColumns[name] ?? name])
+    return { ...propertyColumns, ...(Object.fromEntries(renamed) as Record<string, string>) }
+  }
+
+  #rawRowToDomain(propertyColumns: Record<string, string>): (rawRow: unknown) => DomainEntity {
+    const propertiesOfColumn = new Map<string, string[]>()
+    for (const [name, column] of Object.entries(propertyColumns)) {
+      propertiesOfColumn.set(column, [...(propertiesOfColumn.get(column) ?? []), name])
+    }
+
+    return (rawRow) => {
+      // Convert DB row (snake_case) to entity shape (camelCase)
+      const entityData: Record<string, unknown> = {}
+      for (const [dbField, value] of Object.entries(rawRow as Record<string, unknown>)) {
+        for (const entityField of propertiesOfColumn.get(dbField) ?? [dbField]) {
+          entityData[entityField] = value
+        }
       }
 
-      const prop = meta.props.find((p) => p.name === key)
-      if (!prop) continue
-      if (prop.primary && prop.autoincrement) continue
-
-      mapping[key] = prop.fieldNames[0]
+      // Now convert to domain using the mapper
+      return this.mapper.toDomain(entityData as DBEntity)
     }
-
-    return mapping
   }
-
-  #buildDbToEntityMapping(): Record<string, string> {
-    const meta = this.em.getMetadata().get(this.config.entityClass)
-
-    // Build reverse mapping: dbColumn -> entityProperty
-    const dbToEntityMapping: Record<string, string> = {}
-    for (const prop of meta.props) {
-      const dbField = prop.fieldNames[0]
-      dbToEntityMapping[dbField] = prop.name
-    }
-
-    return dbToEntityMapping
-  }
-
-  #createDomainStreamFromRawData(): Transform {
-    const mapper = this.mapper
-    const dbToEntityMapping = this.#buildDbToEntityMapping()
-
-    return new Transform({
-      objectMode: true,
-      transform(rawRow: Record<string, unknown>, _encoding, callback) {
-        try {
-          // Convert DB row (snake_case) to entity shape (camelCase)
-          const entityData: Record<string, unknown> = {}
-          for (const [dbField, value] of Object.entries(rawRow)) {
-            const entityField = dbToEntityMapping[dbField] ?? dbField
-            entityData[entityField] = value
-          }
-
-          // Now convert to domain using the mapper
-          const domain = mapper.toDomain(entityData as DBEntity)
-          callback(null, domain)
-        } catch (err) {
-          callback(err as Error)
-        }
-      },
-    })
-  }
-
-  // Transforms a domain-entity stream into a DB-entity stream (post-mapper +
-  // post-hook). Strategies consume these rows keyed by entity property names
-  // and apply the property→column mapping themselves.
-  #createEntityStream(stream: PassThrough & AsyncIterable<DomainEntity>): PassThrough & AsyncIterable<Record<string, unknown>> {
-    const mapper = this.mapper
-    const hooks = this.config.hooks
-
-    const transform = new Transform({
-      objectMode: true,
-      transform(chunk: DomainEntity, _encoding, callback) {
-        try {
-          const processed = hooks?.beforeInsert?.(chunk) ?? chunk
-          const entity = mapper.toEntity(processed)
-          callback(null, entity)
-        } catch (error) {
-          callback(error as Error)
-        }
-      },
-    })
-
-    return pipeline(stream, transform, () => {
-      // Errors surface on the destroyed destination stream; nothing to do here.
-    }) as PassThrough & AsyncIterable<Record<string, unknown>>
-  }
-
-  static readonly #defaultBulkInsertStrategy: IMikroBulkInsertStrategy = new KyselyChunkedBulkInsertStrategy()
 }
 
 type UpdateDto<Entity> = Partial<EntityDTO<FromEntityType<Entity>>>

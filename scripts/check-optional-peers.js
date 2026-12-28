@@ -25,11 +25,12 @@ const OPTIONAL_PEERS = ['@mikro-orm/core', 'knex', 'kysely', 'pg', 'pg-copy-stre
 /**
  * Peers each entry is allowed to hard-require at load time. Everything else must stay
  * deferred to the code path that uses it. Adding a name here is a deliberate decision to
- * make that peer mandatory for that entry — document it in the README's peer table too.
+ * make that peer mandatory for that entry — document it in docs/installation.md too.
  */
 const MATRIX = {
   'index.js': [],
   'objects.js': [],
+  'streams.js': [],
   // KnexRepository is generic over the `Knex` type only; the driver is supplied by the caller.
   'knex.js': [],
   // MikroRepository is built on MikroORM's EntityManager and its Kysely query builder —

@@ -1,7 +1,7 @@
 {
   "name": "@cleverjs/toolkit",
-  "version": "4.0.0",
-  "description": "TypeScript toolkit with utilities, helpers, and MikroORM repository patterns for building applications",
+  "version": "4.1.0",
+  "description": "Repositories, transactions, streams and bulk inserts for TypeScript services on Knex or MikroORM, with PostgreSQL and SQL Server",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
   "scripts": {
@@ -9,6 +9,8 @@
     "prebuild": "pnpm clean",
     "clean": "rm -rf dist tsconfig.build.tsbuildinfo",
     "check:peers": "node scripts/check-optional-peers.js",
+    "check:esm": "node scripts/check-esm-exports.mjs",
+    "check:types": "tsc -p tsconfig.types.json",
     "prepublishOnly": "npm run build",
     "tests": "vitest --config vitest.config.ts",
     "test-coverage": "vitest run --coverage --config vitest.config.ts"
@@ -41,6 +43,12 @@
       "import": "./dist/objects.js",
       "default": "./dist/objects.js"
     },
+    "./streams": {
+      "types": "./dist/types/streams.d.ts",
+      "require": "./dist/streams.js",
+      "import": "./dist/streams.js",
+      "default": "./dist/streams.js"
+    },
     "./package.json": "./package.json"
   },
   "typesVersions": {
@@ -53,13 +61,19 @@
       ],
       "objects": [
         "dist/types/objects.d.ts"
+      ],
+      "streams": [
+        "dist/types/streams.d.ts"
       ]
     }
   },
   "files": [
     "dist/**/*",
     "src/**/*",
+    "docs/*.md",
+    "docs/adr/*.md",
     "README.md",
+    "CHANGELOG.md",
     "AGENTS_INSTRUCTION.md"
   ],
   "publishConfig": {
@@ -86,11 +100,11 @@
   "peerDependencies": {
     "@cleverjs/condition-builder": "^1.1.0 || ^2.0.0",
     "@mikro-orm/core": "^7.2.13",
-    "knex": "^3.0.0",
-    "kysely": ">=0.27.0",
+    "knex": ">=3.3.0 <3.4.0",
+    "kysely": ">=0.29.9 <0.30.0",
     "pg": "^8.0.0",
     "pg-copy-streams": "^7.0.0",
-    "tedious": "^19.0.0 || ^20.0.0"
+    "tedious": "^20.0.0"
   },
   "peerDependenciesMeta": {
     "@cleverjs/condition-builder": {

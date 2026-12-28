@@ -1,9 +1,12 @@
 import { AdapterType, ConditionAdapterRegistry, ConditionBuilder, KnexConditionAdapter } from '@cleverjs/condition-builder'
-import { Knex } from 'knex'
+import knexOf, { Knex } from 'knex'
+import { Readable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 
 import { IdentityMapper } from '../../src'
 import { KnexConnectionScope, KnexRepository } from '../../src/knex'
+
+import { settledWithin } from './support/calls'
 
 interface Row {
   id?: number
@@ -227,6 +230,93 @@ describe('KnexRepository (unit, scripted DB responses)', () => {
       const repository = createRepository(knex)
 
       await expect(repository.insert({ txt: 'a' })).rejects.toThrow(/not found on re-fetch/)
+    })
+  })
+
+  describe('the writes of a real Knex', () => {
+    function connectionless(client: string, answers: unknown[]): { db: Knex; sent: string[]; warnings: string[] } {
+      const sent: string[] = []
+      const warnings: string[] = []
+      const db = knexOf({ client, log: { warn: (message: string) => warnings.push(message) } })
+      Object.assign(db.client as object, {
+        acquireConnection: () => Promise.resolve({}),
+        releaseConnection: () => Promise.resolve(),
+        _query: (_connection: unknown, query: { sql: string }) => {
+          sent.push(query.sql)
+          return Promise.resolve({ ...query, response: answers.shift() })
+        },
+      })
+      return { db, sent, warnings }
+    }
+
+    async function write(repository: KnexRepository<Row, Row>): Promise<void> {
+      await repository.insert({ id: 7, txt: 'a' })
+      await repository.updateById(7, { txt: 'b' })
+      await repository.insertMany([{ txt: 'c' }, { txt: 'd' }])
+    }
+
+    it.each(['mysql', 'mysql2'])('do not ask %s for the written row, about which Knex would warn each time', async (client) => {
+      const row = { id: 7, txt: 'a' }
+      const { db, sent, warnings } = connectionless(client, [[{ insertId: 7 }], [[row]], [[row]], [{ affectedRows: 1 }], [[row]], [{ insertId: 8 }]])
+
+      await write(createRepository(db))
+
+      expect(warnings).toEqual([])
+      expect(sent.filter((text) => !text.startsWith('select'))).toEqual([
+        'insert into `fake_table` (`id`, `txt`) values (?, ?)',
+        'update `fake_table` set `txt` = ? where `id` = ?',
+        'insert into `fake_table` (`txt`) values (?), (?)',
+      ])
+    })
+
+    it('go to MySQL in parts of one transaction, which give one generated id each and no warning', async () => {
+      const { db, warnings } = connectionless('mysql2', [])
+      const sent: string[] = []
+      const query = ({ sql }: { sql: string }, _bindings: unknown, done: (error: undefined, answer: object) => void): void => {
+        sent.push(sql)
+        done(undefined, { insertId: sent.length })
+      }
+      Object.assign(db.client as object, { acquireConnection: () => Promise.resolve({ query }) })
+
+      const ids = await createRepository(db).insertMany([{ txt: 'a' }, { txt: 'b' }, { txt: 'c' }], { batchSize: 2 })
+
+      expect(ids).toEqual([2, 3])
+      expect(sent).toEqual(['BEGIN;', 'insert into `fake_table` (`txt`) values (?), (?)', 'insert into `fake_table` (`txt`) values (?)', 'COMMIT;'])
+      expect(warnings).toEqual([])
+    })
+
+    it('ask MariaDB for it, which returns an inserted row', async () => {
+      const { db, sent } = connectionless('mariadb', [[[{ id: 7, txt: 'made by the database' }]]])
+
+      expect(await createRepository(db).insert({ txt: 'a' })).toEqual({ id: 7, txt: 'made by the database' })
+      expect(sent).toEqual(['insert into `fake_table` (`txt`) values (?) returning *'])
+    })
+
+    it('ask PostgreSQL for it', async () => {
+      const written = { command: 'INSERT', rows: [{ id: 7, txt: 'a' }] }
+      const { db, sent } = connectionless('pg', [written, { ...written, command: 'SELECT' }, written, written])
+
+      await write(createRepository(db))
+
+      expect(sent.filter((text) => !text.startsWith('select'))).toEqual(Array(3).fill(expect.stringMatching(/ returning \*$/)))
+    })
+  })
+
+  describe('stream() of a database for which knex itself gives the rows', () => {
+    function repositoryOverLibraryStream(): KnexRepository<Row, Row> {
+      const query = { select: () => query, stream: () => Readable.from([{ id: 1, txt: 'a' }]) }
+      return createRepository(Object.assign(() => query, { client: { dialect: 'mysql' } }) as unknown as Knex)
+    }
+
+    it('has the given idle limit too', async () => {
+      const rows = repositoryOverLibraryStream().stream<Row>({}, { idleMs: 50 })
+      const failed = new Promise((resolve) => rows.on('error', resolve))
+
+      expect(await settledWithin(1000, failed)).toMatchObject({ code: 'ERR_STREAM_IDLE' })
+    })
+
+    it('refuses a wrong idleMs', () => {
+      expect(() => repositoryOverLibraryStream().stream<Row>({}, { idleMs: 0 })).toThrow('idleMs must be an integer from 1 to 2147483647, got 0')
     })
   })
 })

@@ -1,5 +1,10 @@
 import { Condition, ConditionBuilder } from '@cleverjs/condition-builder'
 import { PassThrough, Readable } from 'stream'
+import { setFlagsFromString } from 'v8'
+import { vi } from 'vitest'
+import { runInNewContext } from 'vm'
+
+export { gate } from '../../../src/infrastructure/stream/gate'
 
 export function itemsStream<T>(rows: object[]): PassThrough & AsyncIterable<T> {
   const stream = new PassThrough({ objectMode: true })
@@ -68,6 +73,25 @@ export async function settledWithin<T>(milliseconds: number, pending: Promise<T>
   }
 }
 
+export async function collectGarbage(): Promise<void> {
+  setFlagsFromString('--expose-gc')
+  const collect = runInNewContext('gc') as () => void
+  await new Promise(setImmediate)
+  collect()
+  await new Promise(setImmediate)
+}
+
+export function watchTimers(milliseconds: number): () => { made: number; cleared: number } {
+  const setting = vi.spyOn(globalThis, 'setTimeout')
+  const clearing = vi.spyOn(globalThis, 'clearTimeout')
+  return () => {
+    const isWatched = (_result: unknown, index: number): boolean => setting.mock.calls[index][1] === milliseconds
+    const made = setting.mock.results.filter(isWatched).map(({ value }) => value as unknown)
+    const cleared = new Set<unknown>(clearing.mock.calls.map(([timer]) => timer))
+    return { made: made.length, cleared: made.filter((timer) => cleared.has(timer)).length }
+  }
+}
+
 export function where(fields: Record<string, string | number>): Condition {
   return ConditionBuilder.create(fields).build()
 }
@@ -77,6 +101,13 @@ export async function firstRowOf<T>(stream: AsyncIterable<T>): Promise<T | undef
     return row
   }
   return undefined
+}
+
+export async function askForSecondRow(stream: AsyncIterable<unknown>): Promise<void> {
+  const reader = stream[Symbol.asyncIterator]()
+  await reader.next()
+  void caught(reader.next())
+  await Promise.resolve()
 }
 
 export async function firstRowsOf<T>(stream: AsyncIterable<T>, count: number): Promise<T[]> {

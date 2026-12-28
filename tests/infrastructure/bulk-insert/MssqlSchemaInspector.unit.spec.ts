@@ -1,3 +1,4 @@
+import type { Knex } from 'knex'
 import { TYPES } from 'tedious'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -62,7 +63,7 @@ function createFakeKnex(recordset: ISysColumnRow[]) {
   const table = vi.fn(() => ({ columnInfo }))
   const raw = vi.fn(async (_sql: string, _params?: unknown[]) => recordset)
 
-  const knex: any = { raw, table }
+  const knex = { raw, table } as unknown as Knex
   return { knex, raw, table, columnInfo }
 }
 
@@ -108,6 +109,7 @@ describe('MssqlSchemaInspector (unit)', () => {
         options: { nullable: false, precision: 18, scale: 2 },
         isIdentity: false,
         isComputed: false,
+        hasDefault: false,
       })
     })
 
@@ -210,11 +212,13 @@ describe('MssqlSchemaInspector (unit)', () => {
       await expect(inspector.inspect('dbo.ghost')).rejects.toThrow(/dbo\.ghost/)
     })
 
-    it('throws on an unsupported column type', async () => {
-      const { knex } = createFakeKnex([row({ name: 'geo', data_type: 'geography' })])
-      const inspector = new MssqlSchemaInspector(knex)
+    it('throws on an unsupported column type only when that type is used', async () => {
+      const { knex } = createFakeKnex([row({ name: 'id' }), row({ name: 'geo', data_type: 'geography' })])
 
-      await expect(inspector.inspect('dbo.places')).rejects.toThrow(/Unsupported MSSQL column type/)
+      const [id, geo] = await new MssqlSchemaInspector(knex).inspect('dbo.places')
+
+      expect(id.type).toBe(TYPES.Int)
+      expect(() => geo.type).toThrow('Unsupported MSSQL column type for bulk insert: "geography"')
     })
   })
 })

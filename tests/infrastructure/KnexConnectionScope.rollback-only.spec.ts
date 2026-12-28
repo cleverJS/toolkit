@@ -1,7 +1,7 @@
 import { Knex } from 'knex'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { IBulkInsertStrategy, TransactionRolledBackError } from '../../src'
+import { IBulkInsertStrategy, IRepository, TransactionRolledBackError } from '../../src'
 import { FallbackBulkInsertStrategy } from '../../src/knex'
 
 import {
@@ -9,7 +9,6 @@ import {
   drain,
   failingRowOn,
   firstRowOf,
-  forEachRow,
   isSqlServerConfigured,
   itemsStream,
   itemsStreamFailingAfter,
@@ -29,6 +28,7 @@ import {
   IKnexLedger,
   itemsKeyedBy,
   itemsThrough,
+  IViewRow,
   lockParentsTable,
   openKnexLedger,
   rowsInTransaction,
@@ -312,75 +312,47 @@ function beyondSingleStatementsSuite(database: TDatabase): void {
     expect(counted).toBe(3001)
   })
 
-  it('a stream consumer calls another method of the same transaction while it reads a short stream: the call completes (regression guard)', async () => {
-    const counts: number[] = []
-
-    await settledWithin(
-      3000,
-      inTransaction(() =>
-        forEachRow(ledger.items.stream({}), async () => {
-          counts.push(await ledger.items.count())
-        })
-      )
-    )
-
-    expect(counts).toEqual([1])
-  })
-
-  it('a stream stopped after its first row, whose query fails on a row it did not read, is read to the end: the transaction fails with that error as cause, nothing is committed', async () => {
-    const error = await withRowsView(ledger, unreadRowFailure.value, (rows) =>
-      rejectionOf(
-        settledWithin(
-          5000,
-          inTransaction(async () => {
-            await ledger.items.insert({ code: 'o1' })
-            await firstRowOf(rows.stream({}))
-          })
-        )
-      )
-    )
-
-    expect(error).toBeInstanceOf(TransactionRolledBackError)
-    expect(error.cause).toMatchObject(unreadRowFailure.firstError)
-    expect(await committedCodes(ledger)).toEqual([])
-  })
-
-  it('a stream stopped after its first row, whose query fails on a row it did not read, then a write: the write is refused and not sent, nothing is committed', async () => {
-    const error = await withRowsView(ledger, unreadRowFailure.value, (rows) =>
-      rejectionOf(
-        settledWithin(
-          5000,
-          inTransaction(async () => {
-            await ledger.items.insert({ code: 'o1' })
-            await firstRowOf(rows.stream({}))
-            await ledger.items.insert({ code: 'o2' })
-          })
-        )
-      )
-    )
-
-    expect(error).toBeInstanceOf(TransactionRolledBackError)
-    expect(error.cause).toMatchObject(unreadRowFailure.firstError)
-    expect(statementsWith(ledger, 'o2')).toEqual([])
-    expect(await committedCodes(ledger)).toEqual([])
-  })
-
-  it('a stream stopped after its first row, whose query has no failing row, then a write: the transaction goes on, o1 and o2 are committed', async () => {
-    await withRowsView(ledger, noFailingRow, (rows) =>
-      settledWithin(
-        5000,
-        inTransaction(async () => {
-          await ledger.items.insert({ code: 'o1' })
-          await firstRowOf(rows.stream({}))
+  function stopAfterFirstRow(rows: IRepository<IViewRow, 'id'>, thenWrite: boolean): Promise<void> {
+    return settledWithin(
+      5000,
+      inTransaction(async () => {
+        await ledger.items.insert({ code: 'o1' })
+        await firstRowOf(rows.stream({}))
+        if (thenWrite) {
           await ledger.items.insert({ code: 'o2' })
-        })
-      )
+        }
+      })
     )
+  }
 
-    expect(await committedCodes(ledger)).toEqual(['o1', 'o2'])
-  })
+  it.runIf(database === 'postgresql').each([
+    ['the callback returns: o1 is committed', false, ['o1']],
+    ['another write follows: o1 and o2 are committed', true, ['o1', 'o2']],
+  ])(
+    'a stream stopped after its first row, whose query would fail on a later row, does not compute that row; %s',
+    async (_then, thenWrite, committed) => {
+      await withRowsView(ledger, unreadRowFailure.value, (rows) => stopAfterFirstRow(rows, thenWrite))
 
-  it('a stream stopped after its first row, then the callback throws: the stream is read to the end before the rollback, the caller gets that error, nothing is committed', async () => {
+      expect(await committedCodes(ledger)).toEqual(committed)
+    }
+  )
+
+  it.runIf(database === 'mssql').each([
+    ['the callback returns: nothing is committed', false],
+    ['another write follows: it is refused and not sent, nothing is committed', true],
+  ])(
+    'a stream stopped after its first row, whose query failed on a row the server had sent with the first one, fails the transaction; %s',
+    async (_then, thenWrite) => {
+      const error = await withRowsView(ledger, unreadRowFailure.value, (rows) => rejectionOf(stopAfterFirstRow(rows, thenWrite)))
+
+      expect(error).toBeInstanceOf(TransactionRolledBackError)
+      expect(error.cause).toBeInstanceOf(Error)
+      expect(statementsWith(ledger, 'o2')).toEqual([])
+      expect(await committedCodes(ledger)).toEqual([])
+    }
+  )
+
+  it('a stream stopped after its first row, then the callback throws: the stream has ended before the rollback, the caller gets that error, nothing is committed', async () => {
     const thrown = new Error('callback failed')
 
     const error = await withRowsView(
@@ -404,96 +376,23 @@ function beyondSingleStatementsSuite(database: TDatabase): void {
     expect(await settledWithin(3000, committedCodes(ledger))).toEqual([])
   })
 
-  it('a stream that is never read is read to the end before the commit: o1 is committed', async () => {
-    await withRowsView(
-      ledger,
-      noFailingRow,
-      (rows) =>
-        settledWithin(
-          5000,
-          inTransaction(async () => {
-            await ledger.items.insert({ code: 'o1' })
-            rows.stream({})
-          })
-        ),
-      5000
-    )
-
-    expect(await committedCodes(ledger)).toEqual(['o1'])
-  })
-
-  it('a stream that is never read, whose query fails on a later row: the transaction fails with that error as cause, nothing is committed', async () => {
-    const error = await withRowsView(ledger, unreadRowFailure.value, (rows) =>
-      rejectionOf(
-        settledWithin(
-          5000,
-          inTransaction(async () => {
-            await ledger.items.insert({ code: 'o1' })
-            rows.stream({})
-          })
-        )
-      )
-    )
-
-    expect(error).toBeInstanceOf(TransactionRolledBackError)
-    expect(error.cause).toMatchObject(unreadRowFailure.firstError)
-    expect(await committedCodes(ledger)).toEqual([])
-  })
-
-  it.each([
-    ['fails on a later row', unreadRowFailure.value, 'TransactionRolledBackError', []],
-    ['has no failing row', noFailingRow, 'ok', ['o1']],
-  ])(
-    'a stream still being read when the callback returns, whose query %s, is read to the end before the commit check: the reader gets an error',
-    async (_name, value, outcome, committed) => {
-      const seen: { reader?: Promise<Error> } = {}
-
-      const transaction = await withRowsView(ledger, value, (rows) =>
-        outcomeOf(
-          settledWithin(
-            5000,
-            inTransaction(async () => {
-              await ledger.items.insert({ code: 'o1' })
-              seen.reader = rejectionOf(drain(rows.stream({})))
-            })
-          )
-        )
-      )
-
-      expect(transaction).toBe(outcome)
-      expect(await seen.reader).toBeInstanceOf(Error)
-      expect(await committedCodes(ledger)).toEqual(committed)
-    }
-  )
-
   it.runIf(database === 'postgresql')(
     'outside a transaction a stream stopped after its first row is closed at once: most of its rows are never computed (regression guard)',
     async () => {
-      const computed = await rowsComputedByStreamStoppedAfterFirstRow((use) => use())
+      const computed = await rowsComputedByStreamStoppedAfterFirstRow()
 
       expect(computed).toBeLessThan(1000)
     }
   )
 
-  it.runIf(database === 'postgresql')(
-    'inside a transaction a stream stopped after its first row is read to the end: every row is computed',
-    async () => {
-      const computed = await rowsComputedByStreamStoppedAfterFirstRow(inTransaction)
-
-      expect(computed).toBe(50000)
-    }
-  )
-
-  async function rowsComputedByStreamStoppedAfterFirstRow(around: (use: () => Promise<void>) => Promise<void>): Promise<number> {
+  async function rowsComputedByStreamStoppedAfterFirstRow(): Promise<number> {
     await ledger.db.raw('create sequence kro_rows_seq')
     try {
       await withRowsView(
         ledger,
         "nextval('kro_rows_seq')",
         async (rows) => {
-          await around(async () => {
-            await firstRowOf(rows.stream({}))
-          })
+          await firstRowOf(rows.stream({}))
           await sleep(300)
         },
         50000
@@ -669,6 +568,45 @@ function rollbackOnlySuite(database: TDatabase): void {
       expect(await committedCodes(ledger)).toEqual([])
     }
   )
+
+  describe.each([
+    ['undefined', undefined],
+    ['null', null],
+    ['an empty text', ''],
+  ])('the callback rejects with %s', (_name, reason) => {
+    const passesThrough = database === 'postgresql' && reason !== undefined
+    const expected: unknown = passesThrough ? reason : new Error('Transaction rejected with non-error: undefined')
+
+    async function insertThenReject(): Promise<void> {
+      await ledger.items.insert({ code: 'o2' })
+      throw reason as unknown as Error
+    }
+
+    it('the transaction rejects, nothing is committed', async () => {
+      expect(await rejectionOf(inTransaction(insertThenReject))).toEqual(expected)
+      expect(await committedCodes(ledger)).toEqual([])
+    })
+
+    it('with an isolation level the transaction rejects too, nothing is committed', async () => {
+      const rejected = rejectionOf(ledger.scope.transaction(insertThenReject, { isolationLevel: 'serializable' }))
+
+      expect(await rejected).toEqual(expected)
+      expect(await committedCodes(ledger)).toEqual([])
+    })
+
+    it('in a nested transaction, that one rejects, the outer one writes on: o1 and o3 are committed', async () => {
+      const seen: { nested?: unknown } = {}
+
+      await inTransaction(async () => {
+        await ledger.items.insert({ code: 'o1' })
+        seen.nested = await rejectionOf(inTransaction(insertThenReject))
+        await ledger.items.insert({ code: 'o3' })
+      })
+
+      expect(seen.nested).toEqual(expected)
+      expect(await committedCodes(ledger)).toEqual(['o1', 'o3'])
+    })
+  })
 
   it('"update, else insert": a not-found update caught inside a transaction lets the insert commit (regression guard)', async () => {
     await inTransaction(async () => {

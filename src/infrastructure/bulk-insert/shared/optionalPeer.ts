@@ -31,6 +31,18 @@ export function loadOptionalPeer<T>(name: string, feature: string, load: () => T
   }
 }
 
+export function hasOptionalPeer(name: string, load: () => unknown): boolean {
+  try {
+    load()
+    return true
+  } catch (err) {
+    if (isMissingModule(err, name)) {
+      return false
+    }
+    throw err
+  }
+}
+
 function isMissingModule(err: unknown, name: string): boolean {
   if (!(err instanceof Error)) return false
 

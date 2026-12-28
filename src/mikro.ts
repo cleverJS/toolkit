@@ -2,6 +2,7 @@
 
 export { MikroRepository, IMikroRepositoryConfig } from './infrastructure/Mikro.repository'
 export { MikroConnectionScope } from './infrastructure/scope/MikroConnectionScope'
+export type { IRowStreamOptions } from './infrastructure/stream/RowStream'
 
 // Bulk insert strategies for MikroRepository (Kysely-based, caller-managed driver resources)
 export {
@@ -11,6 +12,7 @@ export {
   PostgresCopyBulkInsertStrategy,
   IPostgresCopyOptions,
   IPgPoolLike,
+  allowBulkLoad,
   MssqlBulkLoadBulkInsertStrategy,
   IMssqlBulkLoadOptions,
   ITediousConnection,
