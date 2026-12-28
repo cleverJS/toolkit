@@ -6,10 +6,9 @@ This page is for whoever changes the toolkit itself: how to set it up, how to te
 
 You need Node.js 22.17 or later, [pnpm](https://pnpm.io) and Docker.
 
-One dependency, `@cleverjs/condition-builder`, comes from GitHub Packages, which gives nothing without a token. `.npmrc` reads the token from a variable. Create a token with the `read:packages` permission in your GitHub settings, then install:
+One dependency, `@cleverjs/condition-builder`, comes from GitHub Packages, which gives nothing without a token. The `.npmrc` of the repository holds only the address of that registry. Your token belongs in the `.npmrc` of your home directory: do steps 2 and 3 of [Set up the registry](installation.md#set-up-the-registry). Then install:
 
 ```bash
-export NODE_AUTH_TOKEN=<your token>
 pnpm install
 ```
 
