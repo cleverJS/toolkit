@@ -405,7 +405,7 @@ The read stops early when you leave the loop, when your code throws, or when a l
 - **A client that sends `Connection: close` needs one more step.** Node.js closes its connection right after the answer, also while the client still sends. See [Answer a client that closes the connection](#answer-a-client-that-closes-the-connection).
 - **A read that never began leaves the source as it is.** So create the source inside your generator, as the example does. Otherwise destroy it yourself.
 
-When something destroys the generator while it waits for the source, as a failed `bulkInsert()` does, the source is closed when it gives its next chunk, or after `idleMs`.
+**A generator can stop only when it yields.** Something can destroy it while it waits for the source, as a failed `bulkInsert()` does. Then the read goes on until the generator yields its next value, a limit is passed, or the source ends or fails. `readLines()` yields at each complete line. A generator of your own that skips lines goes on until it yields a row. After that the source is closed, or with `drainOnStop` the rest is dropped. A source that gives nothing for `idleMs` is closed before that.
 
 ### Limit the whole time on the server
 

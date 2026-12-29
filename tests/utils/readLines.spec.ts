@@ -3,7 +3,7 @@ import { createServer } from 'http'
 import { AddressInfo, connect } from 'net'
 import { Readable } from 'stream'
 import { setImmediate as nextTurn } from 'timers/promises'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { IReadLinesOptions, readLines } from '../../src/streams'
 import { collectGarbage, drain, firstRowOf, rejectionOf, settledWithin, sleep, watchTimers } from '../infrastructure/support/calls'
@@ -212,6 +212,36 @@ describe('readLines(): an early stop', () => {
     const refused = openSource('too long')
     await refusalOf(refused, { lineBytes: 3 })
     expect(refused.destroyed).toBe(true)
+  })
+})
+
+describe('readLines(): a stop while it waits for the source', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it.each([
+    ['closes the source', false],
+    ['with drainOnStop drops the rest', true],
+  ])('reads on until the line ends, also for longer than idleMs, then %s', async (_name, drainOnStop) => {
+    vi.useFakeTimers()
+    const source = openSource()
+    const lines = readLines(source, { ...ROOMY, idleMs: IDLE_MS, drainOnStop })
+    void lines.next()
+    const stopped = lines.return(undefined)
+    for (let chunk = 0; chunk < 5; chunk++) {
+      source.push('a')
+      await vi.advanceTimersByTimeAsync(IDLE_MS - 10)
+    }
+    expect(source.destroyed).toBe(false)
+
+    source.push('\n')
+    await stopped
+    source.push('a'.repeat(ROOMY.totalBytes * 2))
+    await vi.advanceTimersByTimeAsync(IDLE_MS * 3)
+
+    expect(source.destroyed).toBe(!drainOnStop)
+    expect(source.readableFlowing).toBe(drainOnStop)
   })
 })
 
