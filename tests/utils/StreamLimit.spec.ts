@@ -1,13 +1,16 @@
 import { once } from 'events'
 import { Readable } from 'stream'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { StreamLimit } from '../../src/streams'
+import { RowStream, TBatches } from '../../src/infrastructure/stream/RowStream'
+import { inBatches, StreamLimit } from '../../src/streams'
 import { gate, rejectionOf } from '../infrastructure/support/calls'
 
 const failure = new Error('query failed')
 const FULL = { code: 'ERR_TOO_MANY_STREAMS' }
 const rows = (): Readable => Readable.from([1, 2, 3])
+
+async function* noBatches(): TBatches {}
 
 function expectFreePlaces(limit: StreamLimit, count: number): void {
   const opened = Array.from({ length: count }, () => limit.open(rows))
@@ -44,6 +47,10 @@ describe('StreamLimit', () => {
 })
 
 describe('StreamLimit.open()', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   it.each<[string, (stream: Readable) => unknown]>([
     ['was read to its end', (stream) => stream.resume()],
     ['failed', (stream) => stream.on('error', () => undefined).destroy(failure)],
@@ -68,6 +75,21 @@ describe('StreamLimit.open()', () => {
 
     release()
     await once(stream, 'close')
+    expectFreePlaces(limit, 1)
+  })
+
+  it.each<[string, (stream: RowStream) => unknown]>([
+    ['nobody reads it', () => undefined],
+    ['the answer made of it is destroyed before its first read', (stream) => Readable.from(inBatches(stream, 10)).destroy()],
+  ])('gives the place of a database result without rows back after its idle limit when %s', async (_name, leave) => {
+    vi.useFakeTimers()
+    const limit = new StreamLimit(1)
+    leave(limit.open(() => new RowStream(noBatches, { idleMs: 1000 })))
+
+    await vi.advanceTimersByTimeAsync(900)
+    expect(() => limit.open(rows)).toThrow(expect.objectContaining(FULL))
+    await vi.advanceTimersByTimeAsync(200)
+
     expectFreePlaces(limit, 1)
   })
 

@@ -119,6 +119,8 @@ export class RowStream extends Readable {
   #endIfNobodyReads(idleMs: number): void {
     if (this.readableLength > 0) {
       this.destroy(idleError(`No row was taken for ${idleMs} ms, so the read was stopped`))
+    } else if (this.#isExhausted) {
+      super.read(0)
     } else {
       this.#idle.refresh()
     }
