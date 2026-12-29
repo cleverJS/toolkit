@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-29
+
 This version adds three helpers for imports and exports. There is nothing to do or check before you upgrade.
 
 ### Added
@@ -246,6 +248,7 @@ Streams and the rest:
 
 For versions before 4.0.0, see the [git tags](https://github.com/cleverJS/toolkit/tags) and `git log`.
 
-[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.1.0...HEAD
+[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.2.0...HEAD
+[4.2.0]: https://github.com/cleverJS/toolkit/compare/4.1.0...4.2.0
 [4.1.0]: https://github.com/cleverJS/toolkit/compare/4.0.0...4.1.0
 [4.0.0]: https://github.com/cleverJS/toolkit/compare/3.1.1...4.0.0
