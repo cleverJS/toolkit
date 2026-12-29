@@ -9,6 +9,12 @@ export function assertIdleMs(idleMs: number): void {
   }
 }
 
+export function assertPositiveInteger(name: string, value: number): void {
+  if (!(Number.isSafeInteger(value) && value >= 1)) {
+    throw new Error(`${name} must be a positive integer, got ${value}`)
+  }
+}
+
 export function idleError(message: string): Error {
   return Object.assign(new Error(message), { code: 'ERR_STREAM_IDLE' })
 }

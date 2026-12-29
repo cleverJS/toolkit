@@ -185,7 +185,7 @@ The drivers for bulk inserts are loaded at the first `bulkInsert()`. When one is
 
 **`@cleverjs/toolkit/objects`**: `removeNullish`, `removeUndefined`, `isEmptyObject`, `isPlainObject`, `getKeyByValue`, `intersect`.
 
-**`@cleverjs/toolkit/streams`**: `writeRow`, `peekAndReplayStream`.
+**`@cleverjs/toolkit/streams`**: `writeRow`, `peekAndReplayStream`, `readLines`, `inBatches`, `StreamLimit`. Types: `IReadLinesOptions`, `IStreamLimitOptions`.
 
 ## ES modules
 

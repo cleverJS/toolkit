@@ -22,7 +22,7 @@ import { MikroRepository, MikroConnectionScope, resolveMikroBulkInsertStrategy, 
 import { removeNullish, removeUndefined, ... } from '@cleverjs/toolkit/objects'
 
 // Stream helpers only
-import { writeRow, peekAndReplayStream } from '@cleverjs/toolkit/streams'
+import { writeRow, peekAndReplayStream, readLines, inBatches, StreamLimit } from '@cleverjs/toolkit/streams'
 ```
 
 > Engine-bound symbols (`KnexRepository`, `MikroRepository`, `KnexConnectionScope`, `MikroConnectionScope`, all concrete bulk-insert strategies) are **not** exported from the root barrel `@cleverjs/toolkit` — import from `/knex` or `/mikro` subpath so peers stay optional.
@@ -601,6 +601,44 @@ async function peekAndReplayStream<T>(
 ): Promise<{ first: T; replayStream: PassThrough }>
 // Reads first chunk, returns it + full replay stream (including that chunk).
 // Throws 'Stream is empty' or 'Stream does not support async iteration'.
+
+// The rest of this block: 4.2
+function readLines(
+  source: Readable,
+  options: { lineBytes: number; totalBytes: number; drainOnStop?: boolean; idleMs?: number }
+): AsyncGenerator<string>
+// UTF-8 lines without '\n' or '\r\n'; empty lines come as ''; a last line needs no line feed. Bytes or strings.
+// Rejects with code ERR_LINE_TOO_LONG (the message names the line, never its content), ERR_SOURCE_TOO_LARGE,
+//   ERR_STREAM_IDLE (the source gave nothing for idleMs, default 5 minutes; it is destroyed, so an HTTP client gets no
+//   answer and no status), or the error of the source.
+// Early stop (break, throw, a limit): destroys the source. drainOnStop: true reads and drops the rest in the background
+//   and leaves the source open: use it for an HTTP request, else a client that sends everything first never reads the
+//   answer. idleMs and totalBytes limit only the reading. The rest is limited by requestTimeout of the HTTP server
+//   (Node.js: 5 minutes; Fastify sets 0, no limit): check it, and make it longer than the slowest upload.
+// For clients with 'Connection: close', Node.js closes the connection at response.end(), and a client that is still
+//   sending can lose the answer. Refuse in this order (docs/utilities.md, "Answer a client that closes the connection"):
+//     response.writeHead(status, { 'Content-Length': Buffer.byteLength(text) }); response.write(text); request.resume()
+//     await finished(request, { writable: false, signal: AbortSignal.timeout(30_000) }).catch(() => undefined)
+//     response.end() // finished: from node:stream/promises
+// Not started = source untouched: create the source inside the generator that reads the lines.
+
+function inBatches<T>(rows: AsyncIterable<T>, size: number): AsyncGenerator<T[]>
+// One lookup per batch beside a stream. Outside a transaction only (inside: ERR_STREAM_OPEN); each lookup takes a
+//   second pool connection. SQL Server: size below 2000 for `$in`.
+
+class StreamLimit {
+  constructor(max: number, options?: { error?: () => Error }) // default error: code ERR_TOO_MANY_STREAMS
+  open<T extends Readable>(openStream: () => T): T            // throws when full; place back on 'close'
+  openAsync<T extends Readable>(openStream: () => Promise<T>): Promise<T>
+  // rejects when full, never throws synchronously; place back on 'close', or when openStream() rejects
+  run<T>(work: () => Promise<T>): Promise<T>                  // rejects when full; place back when it settles
+}
+// Counts only: no queue, no connection. One instance per pool, shared by all exports of the process.
+// open(() => repo.stream(payload)), openAsync(() => scope.stream(query)): pass that stream itself, not one built on it,
+//   which closes before the connection is back.
+// run(): for bulkInsert(). Never run(() => scope.stream(query)): the place is back as soon as the stream is there.
+// max: at most half of the pool when each stream needs a second connection (lookups, bulkInsert(repo.stream())),
+//   else streams wait for each other's connections.
 ```
 
 ### Type utilities
