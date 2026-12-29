@@ -66,8 +66,8 @@ const modes = {
 }
 
 describe('@cleverjs/toolkit/streams', () => {
-  it('gives writeRow() and the same peekAndReplayStream() as the package root', () => {
-    expect(new Set(Object.keys(entry))).toEqual(new Set(['peekAndReplayStream', 'writeRow']))
+  it('gives its helpers and the same peekAndReplayStream() as the package root', () => {
+    expect(new Set(Object.keys(entry))).toEqual(new Set(['StreamLimit', 'inBatches', 'peekAndReplayStream', 'readLines', 'writeRow']))
     expect(entry.peekAndReplayStream).toBe(root.peekAndReplayStream)
   })
 })

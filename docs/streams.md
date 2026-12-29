@@ -22,6 +22,7 @@ The **scope** in the examples is the object that gives repositories their connec
 - [Stream one table](#stream-one-table)
 - [Stream a query of your own](#stream-a-query-of-your-own)
 - [Read it to the end, or stop it](#read-it-to-the-end-or-stop-it)
+- [Read other tables beside a stream](#read-other-tables-beside-a-stream)
 - [Send the rows over HTTP](#send-the-rows-over-http)
 - [Streams inside a transaction](#streams-inside-a-transaction)
 - [Write a report whose parts agree](#write-a-report-whose-parts-agree)
@@ -109,10 +110,38 @@ These rules hold for both kinds of stream.
 - **Read with `for await` or `pipeline()`.** Both report an error of the stream. With `.pipe()` or a bare `on('data')`, your code does not learn that the read failed, and a short result looks complete.
 - **To stop early,** leave the `for await` loop with `break`, or call `destroy()` on the stream. The toolkit ends the query on the server, and the connection goes back to the pool.
 - **A stream that you make and do not read keeps its connection.** If your code can fail between the call and the read, call `destroy()` in a `finally`. A stream that fails while nobody reads it does not end the process.
-- **After 5 minutes in which nobody takes a row, the stream fails** with the code `ERR_STREAM_IDLE` and gives the connection back. Time in which the database is slow does not count. Set another limit in milliseconds, for both kinds: `scope.stream(query, { idleMs: 30_000 })`. It is a whole number from 1 to 2,147,483,647. The limit cannot be switched off.
-- **A repository call between two rows takes a second connection.** Inside a transaction it is [refused](#streams-inside-a-transaction).
+- **After 5 minutes in which nobody takes a row, the stream fails** with the code `ERR_STREAM_IDLE` and gives the connection back. A result without rows ends without an error instead. Time in which the database is slow does not count. Set another limit in milliseconds, for both kinds: `scope.stream(query, { idleMs: 30_000 })`. It is a whole number from 1 to 2,147,483,647. The limit cannot be switched off.
+- **A repository call between two rows takes a second connection.** See [Read other tables beside a stream](#read-other-tables-beside-a-stream). Inside a transaction it is [refused](#streams-inside-a-transaction).
 - **Do not stream columns of several megabytes.** The toolkit reads ahead, at most about 1,500 rows, or 2,500 with Knex on SQL Server. The limit counts rows, not bytes.
 - **A stream cannot go on after an error.** Run the query again from the first row, or [read in parts](#read-a-very-large-result).
+
+## Read other tables beside a stream
+
+An export often needs values of another table, such as the name of the customer of each order. If a join can give them, write one [query of your own](#stream-a-query-of-your-own) and stream that. Otherwise do not ask for each row. Take the rows in batches with [`inBatches()`](utilities.md#inbatches), and ask once for each batch:
+
+```typescript
+import { ConditionBuilder } from '@cleverjs/condition-builder'
+import { inBatches } from '@cleverjs/toolkit/streams'
+
+async function* withCustomers(orders: AsyncIterable<IOrder>) {
+  for await (const batch of inBatches(orders, 500)) {
+    const ids = [...new Set(batch.map((order) => order.customerId))]
+    const customers = await customerRepo.findAll({ condition: ConditionBuilder.create({ id: { $in: ids } }).build() })
+    const names = new Map(customers.map(({ id, name }) => [id, name]))
+    for (const order of batch) {
+      yield { ...order, customerName: names.get(order.customerId) ?? null }
+    }
+  }
+}
+
+const orders = orderRepo.stream<IOrder>({ condition, sort: { id: 'asc' } })
+await pipeline(orders, withCustomers, toLines, createWriteStream(path))
+```
+
+- **Each lookup takes a second connection,** because the stream keeps the first one. When streams hold the whole pool, each of them waits for a connection of the others. So limit how many run at a time with [`StreamLimit`](utilities.md#choose-the-number), to at most half of the pool.
+- **This does not work inside a transaction.** The lookup is refused there with `ERR_STREAM_OPEN`. Read the other table before the stream, or use a join.
+- **On SQL Server, keep a batch below 2,000 rows.** Each id is one parameter, and a query takes about 2,100.
+- **The lookup shows a later moment than the stream.** A customer can be renamed or deleted in between, so handle a missing one.
 
 ## Send the rows over HTTP
 
@@ -134,7 +163,7 @@ async function sendTotals(response: ServerResponse) {
 - **An error in the middle breaks the answer off.** `pipeline()` closes the connection to the client. So the client sees a broken download, not a file that looks whole.
 - **A client that leaves stops the query.** The callback then gets the code `ERR_STREAM_PREMATURE_CLOSE`.
 - **NestJS on Express:** take the response with `@Res()` and use the code above. Do not return a `StreamableFile`. In a test with NestJS 11, a stream that failed midway gave an answer that looked whole, and a client that left did not stop the stream.
-- **Limit the size of an export, or the number of exports at a time.** Each client holds one connection as long as it reads. Many slow clients can take the whole pool.
+- **Limit the size of an export, or the number of exports at a time.** Each client holds one connection as long as it reads. Many slow clients can take the whole pool. [`StreamLimit`](utilities.md#streamlimit) counts the exports and refuses one too many: `await exportLimit.openAsync(() => reader.export())`.
 
 With NestJS on Fastify, versions 11 and 12, a `StreamableFile` does both right. It takes a stream of text, so turn the rows into lines with a `Transform` from `node:stream`:
 

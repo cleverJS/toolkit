@@ -362,6 +362,19 @@ describe.each(targets)('a stream of one query outside a transaction, %s on %s', 
         expect(rows.destroyed).toBe(true)
       })
 
+      it('nobody reads a result of 0 rows: it ends without an error and closes', async () => {
+        await open()
+        const events: string[] = []
+        const rows = await ways[way](target, { last: 0, idleMs: 200 })
+        const closed = new Promise((resolve) => rows.on('close', resolve))
+        rows.on('end', () => events.push('end')).on('error', () => events.push('error'))
+
+        await settledWithin(ANSWER_MS, closed)
+
+        expect(events).toEqual(['end'])
+        expect(await answerOf(target, server)).toEqual(ANSWERS)
+      })
+
       it.each([0, -1, 1.5, NaN, Infinity, 2_147_483_648, '5'])('idleMs %s is refused, and nothing is sent', async (idleMs) => {
         await open()
 

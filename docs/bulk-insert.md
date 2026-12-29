@@ -16,7 +16,7 @@ async function* prices() {
 const count = await priceRepo.bulkInsert(Readable.from(prices()))
 ```
 
-The stream you pass is called the **source** on this page. The insert reads it only as fast as the database takes the rows, so a large file does not have to fit into memory. For rows that are in an array already, pass `Readable.from(rows)`. The rows have the domain names of the repository. [Repositories](repositories.md#create-the-repository) shows how to create one.
+The stream you pass is called the **source** on this page. The insert reads it only as fast as the database takes the rows, so a large file does not have to fit into memory. For rows that are in an array already, pass `Readable.from(rows)`. For a text file or the body of a request, [`readLines()`](utilities.md#readlines) gives the lines one by one and limits their size. The rows have the domain names of the repository. [Repositories](repositories.md#create-the-repository) shows how to create one.
 
 **On SQL Server, decide two things before the first large load:**
 

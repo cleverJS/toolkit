@@ -1,4 +1,6 @@
 import { EventEmitter, once } from 'node:events'
+import { Writable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TransactionLevel } from '../../src/infrastructure/scope/TransactionLevel'
@@ -162,6 +164,92 @@ describe('the rows of a stream', () => {
     const failure = rejectionOf(new Promise((_resolve, reject) => rows.on('error', reject)))
     await vi.advanceTimersByTimeAsync(1100)
     expect(await failure).toMatchObject({ code: 'ERR_STREAM_IDLE' })
+  })
+
+  describe.each<[string, unknown[][]]>([
+    ['without rows', []],
+    ['whose rows are all null after the mapping', [[1, 2], [3]]],
+  ])('a result %s that nobody reads', (_name, batches) => {
+    const mapRow = (): null => null
+    const open = (): RowStream => new RowStream(() => batchesOf(...batches), { idleMs: 1000 }, mapRow)
+
+    it('ends after the idle limit and closes, without an error', async () => {
+      vi.useFakeTimers()
+      const events: string[] = []
+      const rows = open()
+      for (const event of ['end', 'error', 'close']) {
+        rows.on(event, () => events.push(event))
+      }
+
+      await vi.advanceTimersByTimeAsync(900)
+      expect(events).toEqual([])
+      await vi.advanceTimersByTimeAsync(200)
+
+      expect(events).toEqual(['end', 'close'])
+    })
+
+    it.each<[string, (rows: RowStream) => Promise<unknown[]>]>([
+      ['for await', drain],
+      [
+        'pipeline()',
+        async (rows) => {
+          const received: unknown[] = []
+          const write = (row: unknown, _encoding: string, done: () => void): void => {
+            received.push(row)
+            done()
+          }
+          await pipeline(rows, new Writable({ objectMode: true, write }))
+          return received
+        },
+      ],
+    ])('gives an empty result to a %s that comes after the idle limit', async (_reader, read) => {
+      vi.useFakeTimers()
+      const rows = open()
+      await vi.advanceTimersByTimeAsync(1100)
+      expect(rows.closed).toBe(true)
+
+      expect(await read(rows)).toEqual([])
+    })
+  })
+
+  it('a query that still runs is not ended by the idle limit, also when all its rows so far were left out', async () => {
+    vi.useFakeTimers()
+    const batch = gate()
+    const rows = new RowStream(
+      async function* () {
+        yield [1]
+        await batch.opened
+        yield [2]
+      },
+      { idleMs: 1000 },
+      (row) => (row === 1 ? null : row)
+    )
+
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(rows.isOpen).toBe(true)
+    batch.open()
+
+    expect(await drain(rows)).toEqual([2])
+  })
+
+  it('a reader that still works on the last row when the query ends, for longer than the idle limit, gets a normal end', async () => {
+    vi.useFakeTimers()
+    const queryEnd = gate()
+    const rows = new RowStream(
+      async function* () {
+        yield [1]
+        await queryEnd.opened
+      },
+      { idleMs: 1000 }
+    )
+    const reader = rows[Symbol.asyncIterator]()
+    expect(await reader.next()).toEqual({ done: false, value: 1 })
+    queryEnd.open()
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(rows.closed).toBe(true)
+    expect(await reader.next()).toEqual({ done: true, value: undefined })
   })
 
   it.each<[string, (rows: RowStream) => Promise<unknown>]>([

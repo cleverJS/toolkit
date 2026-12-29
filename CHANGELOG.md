@@ -8,6 +8,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-29
+
+This version adds three helpers for imports and exports. There is nothing to do or check before you upgrade.
+
+### Added
+
+- **`readLines(source, { lineBytes, totalBytes })`** in `/streams` gives the lines of a file or a request one by one. It limits the length of a line, the size of the source and the time in which the source gives nothing. See [readLines](docs/utilities.md#readlines).
+- **`inBatches(rows, size)`** in `/streams` groups the rows of a stream, so that one query can serve a whole group. See [Read other tables beside a stream](docs/streams.md#read-other-tables-beside-a-stream).
+- **`StreamLimit`** in `/streams` limits how many streams and bulk inserts run at a time, so that exports do not take the whole connection pool. It has `open()` for `repository.stream()`, `openAsync()` for `scope.stream()` and `run()` for `bulkInsert()`. See [StreamLimit](docs/utilities.md#streamlimit).
+
+### Fixed
+
+- **A `stream()` without rows that nobody read stayed open for ever.** That happened when the query found nothing, or when the mapper returned nothing for every row. The connection was back in the pool, but the stream never emitted `close`. Now it ends after `idleMs`, by default 5 minutes, without an error. This holds for `repository.stream()` and `scope.stream()`.
+
 ## [4.1.0] - 2026-12-28
 
 `bulkInsert()` of `MikroRepository` now uses the bulk load of the database, also inside a transaction. That is several times faster than the batches of 4.0.0. An `insertMany()` that you await saves all rows or none, and with MikroORM on SQL Server it no longer returns ids of other rows. Streams no longer hang when a connection is lost, and `scope.stream()` reads a query of your own row by row. New are also named locks and functions that recognize database errors.
@@ -238,6 +252,7 @@ Streams and the rest:
 
 For versions before 4.0.0, see the [git tags](https://github.com/cleverJS/toolkit/tags) and `git log`.
 
-[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.1.0...HEAD
+[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.2.0...HEAD
+[4.2.0]: https://github.com/cleverJS/toolkit/compare/4.1.0...4.2.0
 [4.1.0]: https://github.com/cleverJS/toolkit/compare/4.0.0...4.1.0
 [4.0.0]: https://github.com/cleverJS/toolkit/compare/3.1.1...4.0.0

@@ -1,1 +1,6 @@
+export { inBatches } from './utils/helpers/inBatches'
+export { readLines } from './utils/helpers/readLines'
+export type { IReadLinesOptions } from './utils/helpers/readLines'
+export { StreamLimit } from './utils/helpers/StreamLimit'
+export type { IStreamLimitOptions } from './utils/helpers/StreamLimit'
 export { peekAndReplayStream, writeRow } from './utils/helpers/streams'

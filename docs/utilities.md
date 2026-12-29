@@ -11,6 +11,9 @@ Small functions and classes that the toolkit uses itself and that services need 
 | Test the type of an unknown value | [Type guards](#type-guards) | `@cleverjs/toolkit` |
 | Write rows into a stream one by one | [`writeRow`](#writerow) | `@cleverjs/toolkit/streams` |
 | Look at the first row of a stream | [`peekAndReplayStream`](#peekandreplaystream) | `@cleverjs/toolkit` or `/streams` |
+| Read a file or a request line by line | [`readLines`](#readlines) | `@cleverjs/toolkit/streams` |
+| Take the rows of a stream in groups | [`inBatches`](#inbatches) | `@cleverjs/toolkit/streams` |
+| Limit how many streams are open at a time | [`StreamLimit`](#streamlimit) | `@cleverjs/toolkit/streams` |
 | Describe a class or its data in a type | [Types](#types) | `@cleverjs/toolkit` |
 
 The entries `/objects` and `/streams` load no other package. `@cleverjs/toolkit` needs `@cleverjs/condition-builder`.
@@ -341,7 +344,146 @@ async function toCsv(rows: Readable, file: NodeJS.WritableStream): Promise<void>
 - **Read `replayStream` to its end or destroy it.** It keeps the original stream open, and with it a database connection if the rows come from one. Destroying it also destroys the original. It has no time limit of its own.
 - **An error of the original stream reaches you.** Before the first item the call rejects with it. Later, `replayStream` fails with it, even when you begin to read only after the error.
 
-In a stream of bytes, the first item is a chunk of any size, not a line.
+In a stream of bytes, the first item is a chunk of any size, not a line. To read lines, use [`readLines`](#readlines).
+
+## readLines
+
+`readLines(source, options)` gives the lines of a text one by one, for example of an import file or of the body of a request. `source` is a `Readable`. You say how long a line and the whole source may be, so a wrong file cannot fill the memory:
+
+```typescript
+import { readLines } from '@cleverjs/toolkit/streams'
+import { createReadStream } from 'node:fs'
+import { Readable } from 'node:stream'
+
+async function* pricesOf(path: string) {
+  const lines = readLines(createReadStream(path), { lineBytes: 10_000, totalBytes: 500_000_000 })
+  for await (const line of lines) {
+    const [sku, countryId, amount] = line.split(';')
+    yield { sku, countryId: Number(countryId), amount }
+  }
+}
+
+await priceRepo.bulkInsert(Readable.from(pricesOf(path)))
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `lineBytes` | required | The longest line in bytes, without its line feed. No more than this is collected in memory, besides the chunk that the source has just given |
+| `totalBytes` | required | The size of the whole source in bytes |
+| `drainOnStop` | `false` | What happens to the source when the read stops early. See [When the read stops early](#when-the-read-stops-early) |
+| `idleMs` | 5 minutes | How long the source may give nothing, in milliseconds. A whole number from 1 to 2,147,483,647 |
+
+Both limits are whole numbers from 1. Another value throws at the call.
+
+### What counts as a line
+
+- **A line ends with `\n` or `\r\n`,** and neither is part of the text you get. So a file from Windows leaves no `\r` in its last column. A `\r` in any other place stays. The `\r` before the `\n` counts for `lineBytes`.
+- **The last line needs no line feed.** A line feed at the end of the source does not start another line.
+- **Empty lines come as `''`,** so you can count the lines and name the one with a mistake.
+- **The text is read as UTF-8.** A character that is split between two chunks stays whole. A byte order mark at the start of a file stays in the first line.
+- **The source can give text too,** as a stream with `setEncoding()` does. The limits then count the bytes that the text has in UTF-8.
+
+### When readLines fails
+
+| `code` | Meaning |
+|---|---|
+| `ERR_LINE_TOO_LONG` | A line is longer than `lineBytes`. The message names the line: `Line 2 is longer than 10000 bytes` |
+| `ERR_SOURCE_TOO_LARGE` | The source is larger than `totalBytes` |
+| `ERR_STREAM_IDLE` | The source gave nothing for `idleMs`. It is destroyed, also with `drainOnStop`. For an HTTP request this closes the connection, so the client gets no answer and no status. The time in which you work on a line does not count |
+| `ERR_STREAM_PREMATURE_CLOSE` | The source was closed before its end |
+| the error of the source | The source failed |
+
+The messages of the first three never show the content of a line. You get the lines before the error, so write them in a transaction if you need all or none.
+
+### When the read stops early
+
+The read stops early when you leave the loop, when your code throws, or when a limit is passed.
+
+- **By default, the source is destroyed,** as `for await` does it with every stream. That is right for a file.
+- **With `drainOnStop: true`, the rest is read and dropped** in the background. Use it for the body of an HTTP request. Many clients look at the answer only after they have sent everything. If nobody reads the rest, they never get to your answer.
+- **Dropping the rest has no limit of its own.** `idleMs` and `totalBytes` limit only the reading. So a client that is slow, or whose file is too large, can send it to the end and then read your answer. [The server limits the rest](#limit-the-whole-time-on-the-server).
+- **A client that sends `Connection: close` needs one more step.** Node.js closes its connection right after the answer, also while the client still sends. See [Answer a client that closes the connection](#answer-a-client-that-closes-the-connection).
+- **A read that never began leaves the source as it is.** So create the source inside your generator, as the example does. Otherwise destroy it yourself.
+
+**A generator can stop only when it yields.** Something can destroy it while it waits for the source, as a failed `bulkInsert()` does. Then the read goes on until the generator yields its next value, a limit is passed, or the source ends or fails. `readLines()` yields at each complete line. A generator of your own that skips lines goes on until it yields a row. After that the source is closed, or with `drainOnStop` the rest is dropped. A source that gives nothing for `idleMs` is closed before that.
+
+### Limit the whole time on the server
+
+`idleMs` limits a pause, not the whole time. A client that sends one byte a minute is read until `totalBytes` is reached, and what is dropped after a stop has no limit here. The option `requestTimeout` of the HTTP server limits both: it is the time in which a whole request must arrive.
+
+Node.js sets it to 5 minutes. A framework may switch it off: Fastify sets `0`, which means no limit. So check the value of your server, and make it longer than the slowest upload you want to accept.
+
+### Answer a client that closes the connection
+
+When the client asked for `Connection: close`, Node.js closes the connection as soon as you call `response.end()` and the answer is written. If the client is still sending then, its system gets a reset, and the answer can be lost. So write the whole answer first, then drop the rest of the body, and only then call `end()`:
+
+```typescript
+import { IncomingMessage, ServerResponse } from 'node:http'
+import { finished } from 'node:stream/promises'
+
+export async function refuse(request: IncomingMessage, response: ServerResponse, status: number, text: string): Promise<void> {
+  response.writeHead(status, { 'Content-Type': 'text/plain', 'Content-Length': Buffer.byteLength(text) })
+  response.write(text)
+  request.resume()
+  await finished(request, { writable: false, signal: AbortSignal.timeout(30_000) }).catch(() => undefined)
+  response.end()
+}
+```
+
+- **The client gets the answer at once.** `Content-Length` tells it where the answer ends, so it does not have to wait for `end()`. Without that header the answer looks unfinished until then.
+- **The wait takes at most 30 s here.** It ends earlier when the body has arrived or the client has left, and at once when the body was already read to its end. The `catch` is for the time limit and for a client that has left.
+- **A client that needs longer, and reads only after it has sent everything, can still lose the answer.** Choose the time for the uploads you expect.
+- **Read the body with `drainOnStop: true`.** Otherwise the request is destroyed when the read stops, and nobody can read the rest.
+- **It also works when the read has not begun,** for example because a [`StreamLimit`](#streamlimit) has no place.
+
+## inBatches
+
+`inBatches(rows, size)` groups the rows of a stream into arrays of `size`. The last one can be shorter. Use it when one query can serve many rows:
+
+```typescript
+import { inBatches } from '@cleverjs/toolkit/streams'
+
+for await (const orders of inBatches(orderRepo.stream<IOrder>({ condition }), 500)) {
+  await publishAll(orders) // an array of up to 500 orders
+}
+```
+
+`rows` is any async iterable, such as a stream or an async generator. When you leave the loop, the stream is destroyed. A `size` that is not a whole number from 1 throws at the call. [Read other tables beside a stream](streams.md#read-other-tables-beside-a-stream) shows the usual case.
+
+## StreamLimit
+
+Each stream from the database holds a connection until its last row is read, and a slow client makes that long. When exports hold the whole pool, every other request waits. `StreamLimit` lets only a number of them run at a time and refuses the next one at once:
+
+```typescript
+import { StreamLimit } from '@cleverjs/toolkit/streams'
+
+const exportLimit = new StreamLimit(3, { error: () => new ServiceUnavailableException('Too many exports, try again later') })
+
+const orders = exportLimit.open(() => orderRepo.stream<IOrder>({ condition, sort: { id: 'asc' } }))
+const totals = await exportLimit.openAsync(() => scope.stream(query))
+const count = await exportLimit.run(() => priceRepo.bulkInsert(Readable.from(prices())))
+```
+
+- **`open(openStream)`** returns the stream that your function makes. Its place is free again when the stream emits `close`: after the last row, after an error, or after `destroy()`.
+- **`openAsync(openStream)`** does the same for a function that returns a promise of a stream, as [`scope.stream()`](streams.md#stream-a-query-of-your-own) does. It takes the place before it calls your function. When the promise rejects, the place is free again.
+- **`run(work)`** is for work that ends with a promise, such as a `bulkInsert()`. Its place is free again when the promise settles. Do not open a stream with it: the promise settles when the stream is there, long before its last row.
+- **All three share one count.** When no place is free, your function is not called. `open()` throws, and `openAsync()` and `run()` reject. The error comes from the option `error`. Without that option, it has the code `ERR_TOO_MANY_STREAMS`.
+- **It only counts.** It does not queue and takes no connection. A stream that is never read keeps its place until its own time limit ends it.
+
+### Pass the stream of the repository
+
+Give `open()` the stream that `repository.stream()` returns, and `openAsync()` the one of `scope.stream()`. Do not give them a stream that you built on it. The connection belongs to the first stream. When a client leaves, a `Transform` behind it closes first, and the database is still stopping the query. The place would be free while the connection is still taken.
+
+```typescript
+const rows = exportLimit.open(() => orderRepo.stream({ condition })) // right
+const lines = pipeline(rows, toLine, () => undefined)
+```
+
+### Choose the number
+
+- **Use one `StreamLimit` for one pool,** and share it between all exports. Two of them do not know of each other. Each process has its own pool and its own count.
+- **Leave connections for the other requests.** They use the same pool.
+- **When each stream needs a second connection, `max` is at most half of the pool.** This is the case when you [read other tables beside the stream](streams.md#read-other-tables-beside-a-stream), or give the stream itself to a `bulkInsert()`. With 10 connections, 5 streams can each get their second one. With more, they wait for each other. With 10 streams nobody can go on: each holds one connection and waits for another, until a timeout ends them.
 
 ## Types
 
