@@ -73,7 +73,7 @@ If a value must be converted too, [write your own mapper](#write-your-own-mapper
 
 Beside the mapper, a repository needs a scope and a condition registry. The registry holds the adapters that turn a condition into a query of the library. **A new registry is empty, so register the adapter yourself.** Without it, the first call with a condition fails with `Serializer 'knex' not registered`.
 
-The examples use named imports. In an ES module, `@cleverjs/condition-builder` needs its default import, see [installation](installation.md).
+**Each adapter needs the name of the database,** `'postgres'` or `'mssql'`, because the two write some conditions in different ways. `KnexConditionAdapter` throws when the name does not fit the Knex client. The adapters for MikroORM and Kysely cannot notice a wrong name. The adapters of `@cleverjs/condition-builder` 1.x and 2.x take no name: see [The version of the condition builder](installation.md#the-version-of-the-condition-builder).
 
 ### With Knex
 
@@ -97,7 +97,7 @@ const db = knex({ client: 'pg', connection: process.env.DATABASE_URL })
 const scope = new KnexConnectionScope(db)
 
 const conditionRegistry = new ConditionAdapterRegistry()
-conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 
 const mapper = new FieldMapper<User, UserRow>({ isActive: 'is_active', createdAt: 'created_at' })
 
@@ -150,8 +150,8 @@ const orm = await MikroORM.init({ entities: [UserSchema], clientUrl: process.env
 const scope = new MikroConnectionScope(orm.em)
 
 const conditionRegistry = new ConditionAdapterRegistry()
-conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
-conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter()) // for stream()
+conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: 'postgres' }))
+conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: 'postgres' })) // for stream()
 
 const mapper = new MikroIdentityMapper<User, UserEntity>(UserEntity)
 
@@ -397,9 +397,9 @@ This finds active users created since January 2026 whose name starts with "A" or
 > [!WARNING]
 > A condition without any field matches every row. `delete()` and `update()` with `ConditionBuilder.create({}).build()` change the whole table. Check this before the call when the fields of a condition are optional.
 
-- **A field with `undefined` is refused** when the condition is built: `Value is required for operator $eq`. So a forgotten value does not widen the query. `null` means `IS NULL`.
+- **A field with `undefined` or `null` is refused** when the condition is built. So a forgotten value neither widens the query nor finds the rows without a value. To look for these rows, write `.where('name').isNull()`, or `{ name: { $isnull: true } }` in `create()`.
 - **An empty list is refused too:** `where('id').in([])` throws. A list of thousands of values can [fail on SQL Server](bulk-insert.md#how-many-rows-one-insert-takes).
-- **`$ilike` is only safe on PostgreSQL.** Elsewhere `KnexRepository` sends `LIKE`, and the collation of the column decides about upper and lower case. `MikroRepository` sends `ILIKE` itself, so on SQL Server the query fails. Use `$like` there.
+- **`$ilike` ignores upper and lower case on PostgreSQL.** On SQL Server both repositories send `LIKE`, and the collation of the column decides. With `CI` in its name, as in the usual ones, the case is ignored there too.
 - **The fields in `sort` count in the order you write them.** A name may have letters, digits, `_` and `.`. Another one is refused with `Invalid sort field name`.
 
 A repository reads one table. For joins, grouping and window functions, write [a query of your own](complex-reads.md).

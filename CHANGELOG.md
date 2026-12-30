@@ -11,6 +11,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Act or check before you upgrade
 
 - **With MikroORM, raise all `@mikro-orm/*` packages to 7.2.17 or later.** Before, 7.2.13 was enough. The versions in between have known security faults, among them an SQL injection through `populate` and entity filters that are not applied: see the [advisories of MikroORM](https://github.com/mikro-orm/mikro-orm/security/advisories). An older version gives a peer warning, or an error if your package manager is strict.
+- **Raise `@cleverjs/condition-builder` to 3.0.** The toolkit still accepts 1.1 or later and 2.x, so you can upgrade the toolkit first. But do not put 3.0 off: the older versions let a client filter by columns that it should not reach. A service does not compile against 3.0 without changes. Follow [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) of that package. In the code around the repositories, look for two things:
+  - Each adapter in the registry needs the name of the database: `new KnexConditionAdapter({ dialect: 'postgres' })`. On SQL Server it is `'mssql'`.
+  - `null` in a call of the builder throws, as in `ConditionBuilder.create({ deletedAt: null })`. Before, it meant `IS NULL`. Write `create({ deletedAt: { $isnull: true } })` or `.where('deletedAt').isNull()`.
+
+### Changed
+
+- **`@cleverjs/condition-builder` 3.x is accepted.** With it, filters for text work on SQL Server. `$ilike` in a `MikroRepository` was an SQL error there, and is sent as `LIKE` now. A text that goes through `escapeLikeValue()` is also found when it holds a `[`, with both repositories. With 1.x and 2.x nothing changes.
 
 ## [4.2.0] - 2026-12-29
 

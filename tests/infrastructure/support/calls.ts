@@ -1,4 +1,4 @@
-import { Condition, ConditionBuilder } from '@cleverjs/condition-builder'
+import { Condition, ConditionBuilder, SqlDialect } from '@cleverjs/condition-builder'
 import { PassThrough, Readable } from 'stream'
 import { setFlagsFromString } from 'v8'
 import { vi } from 'vitest'
@@ -31,6 +31,10 @@ export function numberedItems(prefix: string, count: number): { code: string }[]
 }
 
 export type TRowsDatabase = 'postgresql' | 'mssql'
+
+export function dialectOf(database: TRowsDatabase): SqlDialect {
+  return database === 'mssql' ? 'mssql' : 'postgres'
+}
 
 export interface IUnreadRowFailure {
   value: string

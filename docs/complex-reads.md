@@ -63,7 +63,7 @@ A filter that comes from a user is usually a `Condition` of `@cleverjs/condition
 import { AdapterType, ConditionAdapterRegistry, KyselyConditionAdapter } from '@cleverjs/condition-builder'
 
 const conditions = new ConditionAdapterRegistry()
-conditions.register(AdapterType.KYSELY, new KyselyConditionAdapter())
+conditions.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: 'postgres' }))
 ```
 
 The reader takes the registry in its constructor and gets two more methods:
@@ -170,7 +170,7 @@ Create it with its own registry:
 import { AdapterType, ConditionAdapterRegistry, KnexConditionAdapter } from '@cleverjs/condition-builder'
 
 const conditions = new ConditionAdapterRegistry()
-conditions.register(AdapterType.KNEX, new KnexConditionAdapter())
+conditions.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 const reader = new OrderTotalsReader(new KnexConnectionScope(knex), conditions)
 ```
 

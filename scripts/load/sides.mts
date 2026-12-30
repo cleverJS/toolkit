@@ -8,6 +8,9 @@ const require = createRequire(import.meta.url)
 
 export const BATCH_ROWS = 125
 
+/** The names that the adapters of the condition builder have for the two databases. */
+const DIALECTS: Record<TDatabase, string> = { postgresql: 'postgres', mssql: 'mssql' }
+
 /**
  * The end of a cut connection can get lost on its way, at least on macOS. `pg` then waits for ever, unless keep-alive finds the
  * dead connection. tedious has it on, after 30 seconds.
@@ -157,7 +160,7 @@ function openKnex({ dist, database, proxyPort, poolSize, watcher, acquireTimeout
   if (database === 'mssql') nameTheMakerOfEachRequest(db.client)
 
   const conditionRegistry = new ConditionAdapterRegistry()
-  conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+  conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: DIALECTS[database] }))
   const scope = new KnexConnectionScope(db)
   const rows = tableOf('rows', 'knex')
   const fixed = tableOf('fixed', 'knex')
@@ -250,8 +253,8 @@ async function openMikro({ dist, database, proxyPort, poolSize, watcher }: ISide
   const orm = await connect()
 
   const conditionRegistry = new ConditionAdapterRegistry()
-  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
-  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: DIALECTS[database] }))
+  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: DIALECTS[database] }))
   const scope = new MikroConnectionScope(orm.em)
   const repository = ({ Entity }: { Entity: any }, more = {}): any =>
     new MikroRepository(scope, new MikroIdentityMapper(Entity), { entityClass: Entity, conditionRegistry, ...more })

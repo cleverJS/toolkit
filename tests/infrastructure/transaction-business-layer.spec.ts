@@ -112,7 +112,7 @@ describe('Transaction through business layer', () => {
 
   beforeAll(async () => {
     const conditionAdapterRegistry = new ConditionAdapterRegistry()
-    conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+    conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 
     db = knex({
       client: 'pg',

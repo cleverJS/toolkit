@@ -86,6 +86,15 @@ Entities that you declare with `defineEntity()` need nothing more. For decorator
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder
 ```
 
+### The version of the condition builder
+
+Take `@cleverjs/condition-builder` 3.x, which the commands above install. The toolkit also accepts 1.1 or later and 2.x, so that a service can raise the two packages one after the other. But the older versions let a client filter by columns that it should not reach. [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) says why, and what to change in the service.
+
+The examples in these pages are written for 3.x. With an older version, two things differ:
+
+- **The adapters take no argument:** `new KnexConditionAdapter()` in place of `new KnexConditionAdapter({ dialect: 'postgres' })`.
+- **`null` in a call of the builder is accepted.** In 2.x it means `IS NULL`, and in 1.x it finds no row. In 3.x it throws.
+
 ### Check the result
 
 Load the entry you are going to use:
@@ -191,17 +200,7 @@ The drivers for bulk inserts are loaded at the first `bulkInsert()`. When one is
 
 The package is CommonJS, and named imports from an ES module work in every entry. `import` and `require` load the same copy.
 
-`@cleverjs/condition-builder` 2.0.0 is different. In an ES module, a named import of a class or function from it compiles, but fails when the service starts: `Named export 'ConditionBuilder' not found`. Import its default there and take the names from it. Types can be imported by name:
-
-```typescript
-import type { Condition } from '@cleverjs/condition-builder'
-import conditionBuilder from '@cleverjs/condition-builder'
-
-const { ConditionBuilder } = conditionBuilder
-const active: Condition = ConditionBuilder.create({ isActive: true }).build()
-```
-
-This concerns a service that runs as ES modules. When TypeScript compiles your service to CommonJS, named imports work.
+Named imports from `@cleverjs/condition-builder` work there from its version 3.0 on. With an older one the code compiles, but the service fails when it starts: `Named export 'ConditionBuilder' not found`. Raise that package then. The default import, which the older versions need, still works in 3.0.
 
 ## Keep one copy of the toolkit
 

@@ -21,7 +21,7 @@ function repositoryWith(bulkInsertStrategy: IBulkInsertStrategy<Knex>): KnexRepo
   return new KnexRepository(scope, new IdentityMapper<INote>(), {
     table: 'unused',
     primary: ['id'],
-    conditionRegistry: registry(),
+    conditionRegistry: registry('postgresql'),
     bulkInsertStrategy,
   })
 }

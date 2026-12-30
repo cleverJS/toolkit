@@ -4,7 +4,7 @@ import knex, { Knex } from 'knex'
 import { IBulkInsertStrategy, IdentityMapper } from '../../../src'
 import { KnexConnectionScope, KnexRepository } from '../../../src/knex'
 
-import { createRowsViewSql } from './calls'
+import { createRowsViewSql, dialectOf } from './calls'
 
 export type TDatabase = 'postgresql' | 'mssql'
 
@@ -81,7 +81,7 @@ export function connectKnexLedger(database: TDatabase, mssqlOptions: Record<stri
   db.on('query', (query: { sql: string; bindings?: unknown[] }) => sent.push({ sql: query.sql, bindings: query.bindings ?? [] }))
 
   const conditionRegistry = new ConditionAdapterRegistry()
-  conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+  conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: dialectOf(database) }))
 
   const scope = new KnexConnectionScope(db)
   const items = new KnexRepository<IKnexItem, IKnexItem, 'id'>(scope, new IdentityMapper<IKnexItem>(), {

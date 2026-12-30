@@ -124,7 +124,7 @@ describe.each(databases)('MikroRepository over columns that two properties share
   function repositoryOf(entityClass: new () => BaseEntity, bulkInsertStrategy?: IMikroBulkInsertStrategy): MikroRepository<BaseEntity, TRow> {
     const mapper = new MikroIdentityMapper<TRow, BaseEntity>(entityClass)
     const scope = new MikroConnectionScope(orm.em.fork())
-    return new MikroRepository<BaseEntity, TRow>(scope, mapper, { entityClass, conditionRegistry: registry(), bulkInsertStrategy })
+    return new MikroRepository<BaseEntity, TRow>(scope, mapper, { entityClass, conditionRegistry: registry(database), bulkInsertStrategy })
   }
 
   async function storedIn(table: string): Promise<string[]> {

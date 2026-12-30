@@ -234,21 +234,17 @@ describe('the fields of a row count after the hook and the mapper', () => {
   })
 
   type TOpen = (beforeInsert: (row: TRow) => TRow) => IRepository<TRow, 'id'>
-  const base = { table: 'et_rows', primary: ['id'], entityClass: EveryTypeEntity }
+  const base = { table: 'et_rows', primary: ['id'], entityClass: EveryTypeEntity, conditionRegistry: registry('postgresql') }
   const repositories: [string, TOpen][] = [
-    [
-      'KnexRepository',
-      (beforeInsert) =>
-        new KnexRepository(library.knexScope, new IdentityMapper<TRow>(), { ...base, conditionRegistry: registry(), hooks: { beforeInsert } }),
-    ],
+    ['KnexRepository', (beforeInsert) => new KnexRepository(library.knexScope, new IdentityMapper<TRow>(), { ...base, hooks: { beforeInsert } })],
     ...mappers.map<[string, TOpen]>(([mapperName, mapper]) => [
       `MikroRepository with ${mapperName}`,
-      (beforeInsert) => new MikroRepository(library.scope, mapper(), { ...base, conditionRegistry: registry(), hooks: { beforeInsert } }),
+      (beforeInsert) => new MikroRepository(library.scope, mapper(), { ...base, hooks: { beforeInsert } }),
     ]),
   ]
 
   it.each<[string, (mapper: IMapper<TRow, any>) => IRepository<TRow, 'id'>]>([
-    ['KnexRepository', (mapper) => new KnexRepository<TRow, TRow, 'id'>(library.knexScope, mapper, { ...base, conditionRegistry: registry() })],
+    ['KnexRepository', (mapper) => new KnexRepository<TRow, TRow, 'id'>(library.knexScope, mapper, base)],
     ['MikroRepository', (mapper) => library.mikro(mapper)],
   ])('%s: a row for which the mapper gives nothing is an error, and nothing is saved', async (_name, repositoryWith) => {
     const skipping = repositoryWith({

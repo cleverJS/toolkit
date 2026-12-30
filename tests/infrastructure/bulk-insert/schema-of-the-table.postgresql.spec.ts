@@ -80,7 +80,7 @@ describe('the schema of the table that a MikroRepository writes to', () => {
     const repository = (bulkInsertStrategy?: IMikroBulkInsertStrategy): MikroRepository<BaseEntity, TRow, 'id'> =>
       new MikroRepository<BaseEntity, TRow, 'id'>(scope, new IdentityMapper<TRow>() as unknown as IMapper<TRow, BaseEntity>, {
         entityClass,
-        conditionRegistry: registry(),
+        conditionRegistry: registry('postgresql'),
         bulkInsertStrategy,
       })
 

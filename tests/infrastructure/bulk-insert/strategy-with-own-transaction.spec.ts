@@ -72,7 +72,7 @@ describe.each(databases)('a strategy of your own that gives the toolkit a transa
 
   function repository(bulkInsertStrategy: IMikroBulkInsertStrategy): MikroRepository<BaseEntity, TRow, 'id'> {
     const mapper = new IdentityMapper<TRow>() as unknown as IMapper<TRow, BaseEntity>
-    const config = { entityClass: NoteEntity, conditionRegistry: registry(), bulkInsertStrategy }
+    const config = { entityClass: NoteEntity, conditionRegistry: registry(database), bulkInsertStrategy }
     return new MikroRepository<BaseEntity, TRow, 'id'>(new MikroConnectionScope(orm.em), mapper, config)
   }
 
