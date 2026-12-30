@@ -13,8 +13,8 @@ importers:
         version: 2.8.1
     devDependencies:
       '@cleverjs/condition-builder':
-        specifier: ^2.0.0
-        version: 2.0.0(@mikro-orm/core@7.1.9)(knex@3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0))(kysely@0.29.4)
+        specifier: ^3.0.0
+        version: 3.0.0(@mikro-orm/core@7.2.17)(knex@3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0))(kysely@0.29.10)(mysql2@3.27.0(@types/node@22.20.1))
       '@eslint/eslintrc':
         specifier: ^3.3.3
         version: 3.3.6
@@ -22,14 +22,14 @@ importers:
         specifier: ^9.39.2
         version: 9.39.5
       '@mikro-orm/core':
-        specifier: ^7.1.0
-        version: 7.1.9
+        specifier: ^7.2.17
+        version: 7.2.17
       '@mikro-orm/decorators':
-        specifier: ^7.1.0
-        version: 7.1.9(@mikro-orm/core@7.1.9)
+        specifier: ^7.2.17
+        version: 7.2.17(@mikro-orm/core@7.2.17)
       '@mikro-orm/postgresql':
-        specifier: ^7.1.0
-        version: 7.1.9(@mikro-orm/core@7.1.9)
+        specifier: ^7.2.17
+        version: 7.2.17(@mikro-orm/core@7.2.17)
       '@swc/cli':
         specifier: ^0.8.1
         version: 0.8.1(@swc/core@1.15.47)
@@ -83,10 +83,10 @@ importers:
         version: 17.9.0
       knex:
         specifier: ^3.2.10
-        version: 3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0)
+        version: 3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0)
       kysely:
-        specifier: ^0.29.2
-        version: 0.29.4
+        specifier: ^0.29.10
+        version: 0.29.10
       pg:
         specifier: ^8.21.0
         version: 8.22.0
@@ -237,13 +237,14 @@ packages:
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
 
-  '@cleverjs/condition-builder@2.0.0':
-    resolution: {integrity: sha512-fptKw6bVgNjZmcKu2qZWdy0SRyvFu7cGzR9i5lRYcqbyMUitVxgSyRzK6MJ63Gm9lY8hDdM+qJ5brGagxKaYvg==, tarball: https://npm.pkg.github.com/download/@cleverjs/condition-builder/2.0.0/5c360749beca04d28c4878a73cda88095aa434f8}
-    engines: {node: '>=18'}
+  '@cleverjs/condition-builder@3.0.0':
+    resolution: {integrity: sha512-MlwusyIokl1OvdNxA+746Fl6rTjSBbOeuAmTSePfApFAMOdNyH9QPDa/YwSQyViRFvQ2U5fTYegJDPTa24tBOw==, tarball: https://npm.pkg.github.com/download/@cleverjs/condition-builder/3.0.0/797a151a7aa9ca97488a7d26b100b137b2c5e2bc}
+    engines: {node: '>=22.17'}
     peerDependencies:
-      '@mikro-orm/core': '>=6.0.0'
-      knex: '>=3.0.0'
-      kysely: '>=0.27.0'
+      '@mikro-orm/core': ^6.6.22 || >=7.2.17
+      knex: '>=3.0.1'
+      kysely: ^0.28.18 || >=0.29.7
+      mysql2: '>=3.26.7'
 
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
@@ -340,8 +341,8 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@mikro-orm/core@7.1.9':
-    resolution: {integrity: sha512-kvkZuSNtihyASgv3Ax66MyJTZjetd8VyUXKBd8eUUiZaw6Modkbmgzsh7N051K4mbBFYliBCU7/OBfp4TgRxpQ==}
+  '@mikro-orm/core@7.2.17':
+    resolution: {integrity: sha512-YPLQ1xjbzhUfm/cYBcWbbIID4ZYMtKiqnEtwmGHjxDy3BMtk6v+Uzf0YTBXTRKDL0Gv9MM8VjcggjYXTAg19OA==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
       dataloader: 2.2.3
@@ -349,27 +350,27 @@ packages:
       dataloader:
         optional: true
 
-  '@mikro-orm/decorators@7.1.9':
-    resolution: {integrity: sha512-MavPyDvvcUbIutg8xKXG6rmgMpmqATbHpzY7G53zgnvD8INnGQMSQ1YXfgr/JlU2yEq3S9CgElpQ2qrB5z2zOw==}
+  '@mikro-orm/decorators@7.2.17':
+    resolution: {integrity: sha512-n4bk3ppdM9rptH66Y8tsnurG+tWoYvKWWJTpQXzixFCZMbUl7qvJCp1ybY3AAzC/pT9XSC5exD4k4c4OoSqabg==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
-      '@mikro-orm/core': 7.1.9
+      '@mikro-orm/core': 7.2.17
       reflect-metadata: ^0.1.0 || ^0.2.0
     peerDependenciesMeta:
       reflect-metadata:
         optional: true
 
-  '@mikro-orm/postgresql@7.1.9':
-    resolution: {integrity: sha512-jSgagtOQYRFkmMxc21Wm0nu5H4/+ndA8nzQF8A0GVoLdOtYuldQm6/6sXuciZH0lpVVtUdTaJ2x9Y2u8ipgOkw==}
+  '@mikro-orm/postgresql@7.2.17':
+    resolution: {integrity: sha512-TzMGh8/8M4iGua+o7+nbEEFd+2fV9u7LLL7wCKtFjhSoSIZejwR769Gku+kNwB1Q0eymq/xPCJnCgeYxXvv1Jg==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
-      '@mikro-orm/core': 7.1.9
+      '@mikro-orm/core': 7.2.17
 
-  '@mikro-orm/sql@7.1.9':
-    resolution: {integrity: sha512-TJEoSh9QCVV1goszPnqhhXflOq/8Es2vEQ/WVQAdeyJ9HzS9M3rAH2nLgk1qvVwVuIyAzYwMRUAVmuHz3lgkJQ==}
+  '@mikro-orm/sql@7.2.17':
+    resolution: {integrity: sha512-2E5CnRZQ1cGCWfhKw/vGjHwW2+NtRO0E52dPSlyud3YOokj7Muicc6PBoPXCh2a2dQMyJX1irlaDSoR1UfX7cg==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
-      '@mikro-orm/core': 7.1.9
+      '@mikro-orm/core': 7.2.17
 
   '@napi-rs/nice-android-arm-eabi@1.1.1':
     resolution: {integrity: sha512-kjirL3N6TnRPv5iuHw36wnucNqXAO46dzK9oPb0wj076R5Xm8PfUVA9nAFB5ZNMmfJQJVKACAPd/Z2KYMppthw==}
@@ -968,6 +969,10 @@ packages:
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
 
+  aws-ssl-profiles@1.1.2:
+    resolution: {integrity: sha512-NZKeq9AfyQvEeNlN0zSYAaWrmBffJh3IELMZfRpJVWgrpEbtEpnjvzqBPf+mxoI287JohRDoa+/nsfqqiZmF6g==}
+    engines: {node: '>= 6.0.0'}
+
   b4a@1.8.1:
     resolution: {integrity: sha512-aiqre1Nr0B/6DgE2N5vwTc+2/oQZ4Wh1t4NznYY4E00y8LCt6NqdRv81so00oo27D8MVKTpUa/MwUUtBLXCoDw==}
     peerDependencies:
@@ -1457,6 +1462,9 @@ packages:
   functional-red-black-tree@1.0.1:
     resolution: {integrity: sha512-dsKNQNdj6xA3T+QlADDA7mOSlX0qiMINjn0cgr+eGHGsbSHzTabcIogz2+p/iqP1Xs6EP/sS2SbqH+brGTbq0g==}
 
+  generate-function@2.3.1:
+    resolution: {integrity: sha512-eeB5GfMNeevm/GRYq20ShmsaGcmI81kIX2K9XQx5miC8KdHaC6Jm0qQ8ZNeGOi7wYB8OsdxKs+Y2oVuTFuVwKQ==}
+
   get-intrinsic@1.3.0:
     resolution: {integrity: sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==}
     engines: {node: '>= 0.4'}
@@ -1617,6 +1625,9 @@ packages:
     resolution: {integrity: sha512-+Pgi+vMuUNkJyExiMBt5IlFoMyKnr5zhJ4Uspz58WOhBF5QoIZkFyNHIbBAtHwzVAgk5RtndVNsDRN61/mmDqg==}
     engines: {node: '>=12'}
 
+  is-property@1.0.2:
+    resolution: {integrity: sha512-Ks/IoX00TtClbGQr4TWXemAnktAQvYB7HzcCxDGqEZU6oCmb2INHuOoKxbtR+HFkmYWBKv/dOZtGRiAjDhj92g==}
+
   is-stream@3.0.0:
     resolution: {integrity: sha512-LnQR4bZ9IADDRSkvpqMGvt/tEJWclzklNgSw48V5EAaAeDd6qGvN8ei6k5p0tvxSR171VmGyHuTiAOfxAbr8kA==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
@@ -1740,8 +1751,8 @@ packages:
       tedious:
         optional: true
 
-  kysely@0.29.4:
-    resolution: {integrity: sha512-y5mVgQNkMbs1eK9Xyc0pmNdabN2wHhRYY/5r4W5HrUT1rYCEPeVNSj1RUJeSDKT3U0p+mXCvLgkrFuIafYI6BA==}
+  kysely@0.29.10:
+    resolution: {integrity: sha512-iA90P/U8gpUd2LNn3rm4Y+aZnOdBkN+AWzHHgBPe8tVNC3BtOvmMY1uYngwFSK/bZ71a9b6EXY8hoEwAt2rgNA==}
     engines: {node: '>=22.0.0'}
 
   levn@0.4.1:
@@ -1856,9 +1867,16 @@ packages:
   lodash@4.18.1:
     resolution: {integrity: sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==}
 
+  long@5.3.2:
+    resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
+
   lowercase-keys@3.0.0:
     resolution: {integrity: sha512-ozCC6gdQ+glXOQsveKD0YsDy8DSQFjDTz4zyzEHNV5+JP5D62LmfDZ6o1cycFx9ouG940M5dE8C8CTewdj2YWQ==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
+
+  lru.min@1.1.5:
+    resolution: {integrity: sha512-5J9ysMYUpYIg9RF2vJpy9SinEmSviFSe0GyPpCQ4L5QSkLAgeLXlTAOu2ZwWUU5m+0SBl6gUU1R1ZQB3aKypfA==}
+    engines: {bun: '>=1.0.0', deno: '>=1.30.0', node: '>=8.0.0'}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -1943,6 +1961,12 @@ packages:
 
   ms@2.1.3:
     resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
+
+  mysql2@3.27.0:
+    resolution: {integrity: sha512-KpQtTHxL5zxnAgkxeTGxqD7IJozLIXleWLXw814ic07jY/+1N6r2CFjdvzdwGmN8hmKRbkFzWSPigEhpubliLw==}
+    engines: {node: '>= 8.0'}
+    peerDependencies:
+      '@types/node': '>= 8'
 
   nanoid@3.3.17:
     resolution: {integrity: sha512-xQLf0A3HOMlgHq0n247/LRuAOYmB7dXJ/DvAxGvsSBij45XtBSmQycu+F8ODbHwns/XyFZagyL1+J0Offw1E0g==}
@@ -2055,8 +2079,14 @@ packages:
   pg-cloudflare@1.4.0:
     resolution: {integrity: sha512-Vo7z/6rrQYxpNRylp4Tlob2elzbh+N/MOQbxFVWCxS7oEx6jF53GTJFxK2WWpKuBRkmiin4Mt+xofFDjx09R0A==}
 
+  pg-cloudflare@1.4.1:
+    resolution: {integrity: sha512-6PQbsFWZcp9EmJEwy5cGQ2La+AMWpP46lgbb8X+U/XsHIUweYDNCpeuKck5RxL2MdVFi7krbbEi5nX4Zh7JhrQ==}
+
   pg-connection-string@2.14.0:
     resolution: {integrity: sha512-XwWDGcLRGCXAR8F/AM5bG7Q+A3Wm2s6QeEjlOKZLlH3UYcguiqCWKyWXVag5TLTIjR7oOJUY8kcADaZgWPyLeg==}
+
+  pg-connection-string@2.14.1:
+    resolution: {integrity: sha512-qR3kGNPBLpCNtz0evbKA0Y/MRFXwSSdT+pTJvYp/bXTcReZbvX1kzF0IyTc1QnxqF7AZbOeBhNL8R5mYQZV/MA==}
 
   pg-connection-string@2.6.2:
     resolution: {integrity: sha512-ch6OwaeaPYcova4kKZ15sbJ2hKb/VP48ZD2gE7i1J+L4MspCtBMAx8nMgz7bksc7IojCIIWuEhHibSMFH8m8oA==}
@@ -2066,6 +2096,11 @@ packages:
 
   pg-cursor@2.21.0:
     resolution: {integrity: sha512-IYvk/j+Suhtbo/C3uOf4JLsLK/gWxOTUOmYbDsbKnLaVJDq+KwhwK6ngpRfiCk8eDMS3AmGQABZCv0cREEzHQw==}
+    peerDependencies:
+      pg: ^8
+
+  pg-cursor@2.22.1:
+    resolution: {integrity: sha512-X10ldv3wwBONQkOSwgWEbaEITMGLd92V2Zd+xsFPhDt3nhhU3hpAT08SERBChnIFmomczLax6lKXLJrHPPXfxA==}
     peerDependencies:
       pg: ^8
 
@@ -2081,6 +2116,9 @@ packages:
   pg-protocol@1.15.0:
     resolution: {integrity: sha512-cq9sECI5s0+uPUXjbz8ioyPJni6RzsRib0US67i5IoTZKw8fNeYlVE7u8F4dG7vEJJtc5wdD1K189lCCUwqWTQ==}
 
+  pg-protocol@1.16.1:
+    resolution: {integrity: sha512-p9VOFMiHB/ZbJATetbg+99PxssTVSQRnyuPSQ67mN1+1KBOjZaZ83ZQzltnxPhJwSsC3nwVjJ10DVJlerbFzLg==}
+
   pg-query-stream@4.16.0:
     resolution: {integrity: sha512-vyqxAG4YVax43BCSfqcKxHSbh8YQshhVR0CjLNdo7MIM2UOqI+XsIYk0bVZJ0aKjQfjJQcGiGo9xK3hz0JcFyg==}
     peerDependencies:
@@ -2092,6 +2130,15 @@ packages:
 
   pg@8.22.0:
     resolution: {integrity: sha512-8wih1vVIBMxoUM2oB4soJsD9tDnDpLv4OXBJ+EJzFsvycD+lfyIreC2gGHq78f8jbLLt+bvlPTFdFZfJkOuzAA==}
+    engines: {node: '>= 16.0.0'}
+    peerDependencies:
+      pg-native: '>=3.0.1'
+    peerDependenciesMeta:
+      pg-native:
+        optional: true
+
+  pg@8.23.1:
+    resolution: {integrity: sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ==}
     engines: {node: '>= 16.0.0'}
     peerDependencies:
       pg-native: '>=3.0.1'
@@ -2120,9 +2167,9 @@ packages:
     resolution: {integrity: sha512-VpZrUqU5A69eQyW2c5CA1jtLecCsN2U/bD6VilrFDWq5+5UIEVO7nazS3TEcHf1zuPYO/sqGvUvW62g86RXZuA==}
     engines: {node: '>=4'}
 
-  postgres-array@3.0.4:
-    resolution: {integrity: sha512-nAUSGfSDGOaOAEGwqsRY27GPOea7CNipJPOA7lPbdEpx5Kg3qzdP0AaWC5MlhTWV9s4hFX39nomVZ+C4tnGOJQ==}
-    engines: {node: '>=12'}
+  postgres-array@4.0.1:
+    resolution: {integrity: sha512-xhlBnzs3QJZ3PLiJZO36CJylNjLrvZ7FR/Nm+dfnwaNCSXqwPXj/wJ6cHanvRUnBfiFSd4+xgHHLE4glrRkrrg==}
+    engines: {node: '>=22'}
 
   postgres-bytea@1.0.1:
     resolution: {integrity: sha512-5+5HqXnsZPE65IJZSMkZtURARZelel2oXUEO8rH83VS/hxH5vv1uHquPg5wZs8yMAfdv971IU+kcPUczi7NVBQ==}
@@ -2132,16 +2179,16 @@ packages:
     resolution: {integrity: sha512-suDmjLVQg78nMK2UZ454hAG+OAW+HQPZ6n++TNDUX+L0+uUlLywnoxJKDou51Zm+zTCjrCl0Nq6J9C5hP9vK/Q==}
     engines: {node: '>=0.10.0'}
 
-  postgres-date@2.1.0:
-    resolution: {integrity: sha512-K7Juri8gtgXVcDfZttFKVmhglp7epKb1K4pgrkLxehjqkrgPhfG6OO8LHLkfaqkbpjNRnra018XwAr1yQFWGcA==}
-    engines: {node: '>=12'}
+  postgres-date@2.1.2:
+    resolution: {integrity: sha512-uwLWd/RILuKPu8mGkz2YkRHP94mGbv6QEoeg91iPvoeNUsEq9278JUOA2XT/+pyv7yx96DGqmxexVj8W7QCAwg==}
+    engines: {node: '>=20'}
 
   postgres-interval@1.2.0:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  postgres-interval@4.1.0:
-    resolution: {integrity: sha512-nJLACcOHi2iyRuMJeW6CuIA0Dc0i1YEpRr26XDyHAfxPjYUJOFxwZjmOc5oFFctTTh/OlRAMlnlXEJvr170fJg==}
+  postgres-interval@4.2.0:
+    resolution: {integrity: sha512-gUHHE+5kJqw7d6dOUJL+7Z84sI3qGVfCCtlPeXmGnk3IcFaalWIbEmP9SC9InuxAoifg+f/byVUbL4/umwrTjQ==}
     engines: {node: '>=12'}
 
   prebuild-install@7.1.3:
@@ -2348,6 +2395,10 @@ packages:
 
   sprintf-js@1.1.3:
     resolution: {integrity: sha512-Oo+0REFV59/rz3gfJNKQiBlwfHaSESl1pcGyABQsnnIfWOFt6JNj5gCog2U6MLZ//IGYD+nA8nI+mTShREReaA==}
+
+  sql-escaper@1.10.6:
+    resolution: {integrity: sha512-ayQ91lFQje78cQMzDTJnJiFIQ3qP/VCKOhvIobRibXZ1jKdkRdi9Wvwa+iecG3dXjvB3L3Fce9SVBSTiQppYLA==}
+    engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   stackback@0.0.2:
     resolution: {integrity: sha512-1XMJE5fQo1jGH6Y/7ebnwPOBEkIEnT4QF32d5R1+VXdXveM0IBMJt8zfaxX1P3QhVwrYe+576+jkANtSS2mBbw==}
@@ -2876,11 +2927,12 @@ snapshots:
 
   '@borewit/text-codec@0.2.2': {}
 
-  '@cleverjs/condition-builder@2.0.0(@mikro-orm/core@7.1.9)(knex@3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0))(kysely@0.29.4)':
+  '@cleverjs/condition-builder@3.0.0(@mikro-orm/core@7.2.17)(knex@3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0))(kysely@0.29.10)(mysql2@3.27.0(@types/node@22.20.1))':
     dependencies:
-      '@mikro-orm/core': 7.1.9
-      knex: 3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0)
-      kysely: 0.29.4
+      '@mikro-orm/core': 7.2.17
+      knex: 3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0)
+      kysely: 0.29.10
+      mysql2: 3.27.0(@types/node@22.20.1)
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -2982,29 +3034,30 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@mikro-orm/core@7.1.9': {}
+  '@mikro-orm/core@7.2.17': {}
 
-  '@mikro-orm/decorators@7.1.9(@mikro-orm/core@7.1.9)':
+  '@mikro-orm/decorators@7.2.17(@mikro-orm/core@7.2.17)':
     dependencies:
-      '@mikro-orm/core': 7.1.9
+      '@mikro-orm/core': 7.2.17
 
-  '@mikro-orm/postgresql@7.1.9(@mikro-orm/core@7.1.9)':
+  '@mikro-orm/postgresql@7.2.17(@mikro-orm/core@7.2.17)':
     dependencies:
-      '@mikro-orm/core': 7.1.9
-      '@mikro-orm/sql': 7.1.9(@mikro-orm/core@7.1.9)
-      kysely: 0.29.4
-      pg: 8.22.0
-      pg-cursor: 2.21.0(pg@8.22.0)
-      postgres-array: 3.0.4
-      postgres-date: 2.1.0
-      postgres-interval: 4.1.0
+      '@mikro-orm/core': 7.2.17
+      '@mikro-orm/sql': 7.2.17(@mikro-orm/core@7.2.17)
+      kysely: 0.29.10
+      pg: 8.23.1
+      pg-connection-string: 2.14.1
+      pg-cursor: 2.22.1(pg@8.23.1)
+      postgres-array: 4.0.1
+      postgres-date: 2.1.2
+      postgres-interval: 4.2.0
     transitivePeerDependencies:
       - pg-native
 
-  '@mikro-orm/sql@7.1.9(@mikro-orm/core@7.1.9)':
+  '@mikro-orm/sql@7.2.17(@mikro-orm/core@7.2.17)':
     dependencies:
-      '@mikro-orm/core': 7.1.9
-      kysely: 0.29.4
+      '@mikro-orm/core': 7.2.17
+      kysely: 0.29.10
 
   '@napi-rs/nice-android-arm-eabi@1.1.1':
     optional: true
@@ -3596,6 +3649,8 @@ snapshots:
 
   asynckit@0.4.0: {}
 
+  aws-ssl-profiles@1.1.2: {}
+
   b4a@1.8.1: {}
 
   balanced-match@1.0.2: {}
@@ -4068,6 +4123,10 @@ snapshots:
 
   functional-red-black-tree@1.0.1: {}
 
+  generate-function@2.3.1:
+    dependencies:
+      is-property: 1.0.2
+
   get-intrinsic@1.3.0:
     dependencies:
       call-bind-apply-helpers: 1.0.2
@@ -4214,6 +4273,8 @@ snapshots:
 
   is-plain-obj@4.1.0: {}
 
+  is-property@1.0.2: {}
+
   is-stream@3.0.0: {}
 
   is-stream@4.0.1: {}
@@ -4297,7 +4358,7 @@ snapshots:
 
   kind-of@6.0.3: {}
 
-  knex@3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0):
+  knex@3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.22.0))(pg@8.22.0)(tedious@20.0.0):
     dependencies:
       colorette: 2.0.19
       commander: 10.0.1
@@ -4315,13 +4376,14 @@ snapshots:
       tildify: 2.0.0
     optionalDependencies:
       better-sqlite3: 12.11.1
+      mysql2: 3.27.0(@types/node@22.20.1)
       pg: 8.22.0
       pg-query-stream: 4.16.0(pg@8.22.0)
       tedious: 20.0.0
     transitivePeerDependencies:
       - supports-color
 
-  kysely@0.29.4: {}
+  kysely@0.29.10: {}
 
   levn@0.4.1:
     dependencies:
@@ -4403,7 +4465,11 @@ snapshots:
 
   lodash@4.18.1: {}
 
+  long@5.3.2: {}
+
   lowercase-keys@3.0.0: {}
+
+  lru.min@1.1.5: {}
 
   magic-string@0.30.21:
     dependencies:
@@ -4472,6 +4538,16 @@ snapshots:
   ms@2.1.2: {}
 
   ms@2.1.3: {}
+
+  mysql2@3.27.0(@types/node@22.20.1):
+    dependencies:
+      '@types/node': 22.20.1
+      aws-ssl-profiles: 1.1.2
+      generate-function: 2.3.1
+      iconv-lite: 0.7.3
+      long: 5.3.2
+      lru.min: 1.1.5
+      sql-escaper: 1.10.6
 
   nanoid@3.3.17: {}
 
@@ -4567,7 +4643,12 @@ snapshots:
   pg-cloudflare@1.4.0:
     optional: true
 
+  pg-cloudflare@1.4.1:
+    optional: true
+
   pg-connection-string@2.14.0: {}
+
+  pg-connection-string@2.14.1: {}
 
   pg-connection-string@2.6.2: {}
 
@@ -4577,13 +4658,23 @@ snapshots:
     dependencies:
       pg: 8.22.0
 
+  pg-cursor@2.22.1(pg@8.23.1):
+    dependencies:
+      pg: 8.23.1
+
   pg-int8@1.0.1: {}
 
   pg-pool@3.14.0(pg@8.22.0):
     dependencies:
       pg: 8.22.0
 
+  pg-pool@3.14.0(pg@8.23.1):
+    dependencies:
+      pg: 8.23.1
+
   pg-protocol@1.15.0: {}
+
+  pg-protocol@1.16.1: {}
 
   pg-query-stream@4.16.0(pg@8.22.0):
     dependencies:
@@ -4608,6 +4699,16 @@ snapshots:
     optionalDependencies:
       pg-cloudflare: 1.4.0
 
+  pg@8.23.1:
+    dependencies:
+      pg-connection-string: 2.14.1
+      pg-pool: 3.14.0(pg@8.23.1)
+      pg-protocol: 1.16.1
+      pg-types: 2.2.0
+      pgpass: 1.0.5
+    optionalDependencies:
+      pg-cloudflare: 1.4.1
+
   pgpass@1.0.5:
     dependencies:
       split2: 4.2.0
@@ -4628,19 +4729,19 @@ snapshots:
 
   postgres-array@2.0.0: {}
 
-  postgres-array@3.0.4: {}
+  postgres-array@4.0.1: {}
 
   postgres-bytea@1.0.1: {}
 
   postgres-date@1.0.7: {}
 
-  postgres-date@2.1.0: {}
+  postgres-date@2.1.2: {}
 
   postgres-interval@1.2.0:
     dependencies:
       xtend: 4.0.2
 
-  postgres-interval@4.1.0: {}
+  postgres-interval@4.2.0: {}
 
   prebuild-install@7.1.3:
     dependencies:
@@ -4858,6 +4959,8 @@ snapshots:
   split2@4.2.0: {}
 
   sprintf-js@1.1.3: {}
+
+  sql-escaper@1.10.6: {}
 
   stackback@0.0.2: {}
 

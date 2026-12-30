@@ -162,8 +162,9 @@ jobs:
             echo "tag=next" >> $GITHUB_OUTPUT
             echo "📌 Pre-release version detected, using 'next' tag"
           else
-            echo "tag=latest" >> $GITHUB_OUTPUT
-            echo "📌 Stable version detected, using 'latest' tag"
+            # `latest` belongs to line 4. A 3.x release must not move it back.
+            echo "tag=release-3.x" >> $GITHUB_OUTPUT
+            echo "📌 Stable version of line 3 detected, using 'release-3.x' tag"
           fi
       - name: Dry run publish
         if: inputs.dry_run == true

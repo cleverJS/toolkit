@@ -525,7 +525,7 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 
 | Dependency | Required for |
 |---|---|
-| `@cleverjs/condition-builder` | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
+| `@cleverjs/condition-builder` (`^1.1.0 \|\| ^2.0.0 \|\| ^3.0.0`) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** With 3.x each adapter needs `{ dialect: 'postgres' \| 'mssql' \| 'mysql' \| 'sqlite' }`, `null` in a builder call throws (use `isNull()`), and MikroORM must be 7.2.17 or later, Kysely 0.29.7 or later |
 | `@mikro-orm/core` (v7+) | `MikroRepository`, `MikroConnectionScope` |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (>=0.27) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |

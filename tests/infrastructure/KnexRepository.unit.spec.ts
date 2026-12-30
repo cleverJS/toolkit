@@ -49,7 +49,7 @@ function createFakeKnex(results: unknown[], dialect = 'pg'): { knex: Knex; calls
 
 function createRepository(fakeKnex: Knex, primary: string[] = ['id']): KnexRepository<Row, Row> {
   const registry = new ConditionAdapterRegistry()
-  registry.register(AdapterType.KNEX, new KnexConditionAdapter())
+  registry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 
   return new KnexRepository<Row, Row>(new KnexConnectionScope(fakeKnex), new IdentityMapper<Row>(), {
     table: 'fake_table',

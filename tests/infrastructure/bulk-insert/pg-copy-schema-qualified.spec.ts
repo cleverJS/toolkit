@@ -48,7 +48,7 @@ describe('PostgresBulkInsertStrategy — schema-qualified table (regression)', (
     })
 
     const conditionRegistry = new ConditionAdapterRegistry()
-    conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+    conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 
     const scope = new KnexConnectionScope(db)
     repository = new KnexRepository<Row, Row>(scope, new IdentityMapper<Row>(), {

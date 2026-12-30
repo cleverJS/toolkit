@@ -6,7 +6,7 @@ import { buildPrimaryKeyCondition } from '../../src'
 // Serializing to a MikroORM filter is the cheapest way to assert what the
 // built Condition actually matches.
 const registry = new ConditionAdapterRegistry()
-registry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+registry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: 'postgres' }))
 
 function toFilter(condition: ReturnType<typeof buildPrimaryKeyCondition>): unknown {
   return registry.getSerializer(AdapterType.MIKROORM).serialize(condition)
