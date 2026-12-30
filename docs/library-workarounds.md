@@ -206,7 +206,7 @@ After a deadlock or a conversion error, SQL Server ends the whole transaction. K
 
 ## MikroORM
 
-All entries but the last were seen in MikroORM 7.2.16, the newest release on 2026-12-27.
+All entries but the last were seen in MikroORM 7.2.16. The release notes of 7.2.17, the newest release on 2026-12-30, name no fix for them.
 
 ### A batch insert mixes up the ids
 
@@ -274,7 +274,7 @@ An `EntityManager` keeps a write that failed and sends it again with the next `f
 
 ## tedious
 
-`tedious` is the driver for SQL Server. Knex uses the version that the service installs. MikroORM brings its own, 20.6.0 with MikroORM 7.2.16.
+`tedious` is the driver for SQL Server. Knex uses the version that the service installs. MikroORM brings its own, 20.6.0 with MikroORM 7.2.17.
 
 ### A trigger that rolls back spoils the connection
 

@@ -714,7 +714,7 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 | Dependency | Required for |
 |---|---|
 | `@cleverjs/condition-builder` | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
-| `@mikro-orm/core` (`^7.2.13`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
+| `@mikro-orm/core` (`^7.2.17`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (`>=0.29.9 <0.30.0`) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |
 | `knex` (`>=3.3.0 <3.4.0`) | `KnexRepository`, `KnexConnectionScope`, knex-side bulk insert strategies |

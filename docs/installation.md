@@ -67,14 +67,14 @@ pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" "tedious@^2
 ```bash
 # PostgreSQL
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder \
-  "@mikro-orm/core@^7.2.13" "@mikro-orm/postgresql@^7.2.13" "kysely@^0.29.9"
+  "@mikro-orm/core@^7.2.17" "@mikro-orm/postgresql@^7.2.17" "kysely@^0.29.9"
 
 # SQL Server
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder \
-  "@mikro-orm/core@^7.2.13" "@mikro-orm/mssql@^7.2.13" "kysely@^0.29.9"
+  "@mikro-orm/core@^7.2.17" "@mikro-orm/mssql@^7.2.17" "kysely@^0.29.9"
 ```
 
-**Keep all `@mikro-orm/*` packages on the same version.** The driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, brings the versions of Kysely and `tedious` that MikroORM works with. When only `@mikro-orm/core` is raised, the peer warning of the toolkit goes away and the old versions stay. With the `tedious` 20.0.0 of an old `@mikro-orm/mssql`, the first `stream()` on SQL Server ends the process.
+**Keep all `@mikro-orm/*` packages on the same version.** The driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, brings the versions of Kysely and `tedious` that MikroORM works with. When only `@mikro-orm/core` is raised, the peer warning of the toolkit goes away and the old versions stay. With the `tedious` 20.0.0 of an old `@mikro-orm/mssql`, the first `stream()` on SQL Server ends the process. Versions before 7.2.17 also have known security faults: see the [advisories of MikroORM](https://github.com/mikro-orm/mikro-orm/security/advisories).
 
 Entities that you declare with `defineEntity()` need nothing more. For decorators, also install `@mikro-orm/decorators`. Its entry `/legacy` serves the `experimentalDecorators` of TypeScript, and its `ReflectMetadataProvider` needs the package `reflect-metadata`. The entry `/es` serves standard decorators.
 

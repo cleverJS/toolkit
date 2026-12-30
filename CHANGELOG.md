@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Act or check before you upgrade
+
+- **With MikroORM, raise all `@mikro-orm/*` packages to 7.2.17 or later.** Before, 7.2.13 was enough. The versions in between have known security faults, among them an SQL injection through `populate` and entity filters that are not applied: see the [advisories of MikroORM](https://github.com/mikro-orm/mikro-orm/security/advisories). An older version gives a peer warning, or an error if your package manager is strict.
+
 ## [4.2.0] - 2026-12-29
 
 This version adds three helpers for imports and exports. There is nothing to do or check before you upgrade.
