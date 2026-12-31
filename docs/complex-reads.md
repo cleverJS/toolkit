@@ -94,6 +94,8 @@ export class OrderTotalsReader {
 
 **The filter names the columns of the subquery,** here `id`, `name` and `total`. This is why the grouping is a subquery: a plain `where` cannot test a sum. For other names in the filter, pass a mapping: `serialize(condition, { fieldMapping: { customer: 'name' } })`. A name that is no column of the subquery is an error of the database.
 
+**A `Date` in the filter can miss rows** that MikroORM stored: on SQL Server, and on PostgreSQL in a `timestamp` column when the service does not run in UTC. [Stream a query of your own](streams.md#stream-a-query-of-your-own) says why, and what to give in its place. It holds for every query of your own, streamed or not.
+
 ## Read one page
 
 For one table, `findAll({ paginator })` and `listWithPagination()` do this: see [One page of a list](repositories.md#one-page-of-a-list). For a query of your own, count the rows and read the page from the same filtered query. This method goes into the reader above, with `Paginator` imported from `@cleverjs/toolkit`:
