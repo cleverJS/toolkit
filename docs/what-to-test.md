@@ -115,7 +115,7 @@ Here `s7` is the seed. An `unknown` call is no violation: its connection was los
 | on SQL Server, the level of a transaction stays on the connection: `#restoreLevel()` in `scope/KnexConnectionScope.js` | `isolation-level-left-on-the-connection` |
 | with `--beside-plain` on SQL Server, a connection with an open transaction is used: `scope/takeConnection.js` | `saved-but-not-in-the-table` |
 
-**The last run** was on 2026-12-28, before 4.1.0: nine minutes for each library on each database, and one minute of each with `--calm`. The long runs compared 30.8 million rows after about 187,000 calls, with 2,931 ended sessions and 5,253 cut connections. No row was wrong.
+**The last run** was on 2026-12-31, before 4.3.0: nine minutes for each library on each database, and one minute of each with `--calm`. The long runs compared 42.9 million rows after about 207,000 saved calls, with 2,951 ended sessions and 6,382 cut connections. No row was wrong.
 
 ## What nobody has tested yet
 
