@@ -9,7 +9,6 @@ import { firstRowOf } from '../support/calls'
 type TAnswer = Parameters<ITediousConnection['newBulkLoad']>[2]
 type TSource = IRunBulkLoadArgs<{ code: string }>['stream']
 type TColumn = IRunBulkLoadArgs<{ code: string }>['fields'][number]['column']
-type TWriters = Record<'generateParameterData' | 'writeValue', () => Iterable<unknown>>
 
 class SilentConnection implements ITediousConnection {
   public readonly close = vi.fn()
@@ -160,26 +159,19 @@ describe('runBulkLoad() after a failure', () => {
     expect(settled.mock.calls[0][0]).toBe(failure)
   })
 
-  it.each<[string, keyof TWriters, (type: TWriters) => unknown, (error: Error) => Error]>([
-    ['tedious up to 20.0', 'generateParameterData', (type) => [...type.generateParameterData()], (error) => error],
-    [
-      'tedious 20.3 and later',
-      'writeValue',
-      (type) => type.writeValue(),
-      (error) => new TypeError("Column 'code' could not be serialized at row index 0", { cause: error }),
-    ],
-  ])('%s refuses a number in %s(): the error names the column and hides the number', async (_driver, method, write, answerWith) => {
+  it('tedious refuses a number when it writes it: the error names the column and hides the number', async () => {
     const refuse = (): never => {
       throw new RangeError('Value 1234567890.12 is out of range for DECIMAL(9, 2).')
     }
     connection.execBulkLoad.mockImplementation(() => {
+      const { writeValue } = connection.addColumn.mock.calls[0][1] as { writeValue: () => void }
       try {
-        write(connection.addColumn.mock.calls[0][1] as TWriters)
+        writeValue()
       } catch (error) {
-        connection.answer(answerWith(error as Error))
+        connection.answer(new TypeError("Column 'code' could not be serialized at row index 0", { cause: error }))
       }
     })
-    const type = { ...TYPES.Decimal, [method]: refuse }
+    const type = { ...TYPES.Decimal, writeValue: refuse }
 
     const { settled } = load(undefined, { type, options: { precision: 9, scale: 2, nullable: false } })
     await vi.advanceTimersByTimeAsync(0)

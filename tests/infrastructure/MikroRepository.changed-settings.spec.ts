@@ -59,7 +59,7 @@ describe.each(databases)('MikroRepository with changed settings of MikroORM, on 
     const scope = new MikroConnectionScope(orm.em)
     const paints = new MikroRepository<PaintEntity, IPaint, never>(scope, new MikroIdentityMapper<IPaint, PaintEntity>(PaintEntity), {
       entityClass: PaintEntity,
-      conditionRegistry: registry(),
+      conditionRegistry: registry(database),
     })
     return { paints, scope }
   }

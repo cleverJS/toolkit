@@ -90,8 +90,6 @@ interface IFieldsOfFirstRow extends IBulkLoadOptions {
   objectToDBmapping: Record<string, string>
 }
 
-type TWritingType = TediousDataType & { writeValue?: (...args: unknown[]) => unknown }
-
 export const ABORT_ANSWER_MS = 15_000
 const INVALID_COLUMN_LENGTH = 4815
 const TRANSACTION_IS_GONE = 3971
@@ -309,10 +307,9 @@ function unlikeFirstRow(row: number, { key, column, isLeftOut }: ILoadedField): 
 }
 
 function typeNamingColumn({ name, type, options }: IMssqlColumnDescriptor): TediousDataType {
-  const { writeValue } = type as TWritingType
-  const namingType: TWritingType = {
+  const namingType = {
     ...type,
-    validate: (...args): unknown => {
+    validate: (...args: Parameters<TediousDataType['validate']>): unknown => {
       try {
         return type.validate(...args)
       } catch (error) {
@@ -322,20 +319,11 @@ function typeNamingColumn({ name, type, options }: IMssqlColumnDescriptor): Tedi
   }
   const canOverflowWhenWritten = options.precision !== undefined
   if (canOverflowWhenWritten) {
-    namingType.generateParameterData = function* (...args) {
+    namingType.writeValue = (...args) => {
       try {
-        yield* type.generateParameterData(...args)
+        return type.writeValue(...args)
       } catch (error) {
         throw refusedValue(name, error as Error)
-      }
-    }
-    if (writeValue) {
-      namingType.writeValue = (...args) => {
-        try {
-          return writeValue.apply(type, args)
-        } catch (error) {
-          throw refusedValue(name, error as Error)
-        }
       }
     }
   }

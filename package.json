@@ -1,6 +1,6 @@
 {
   "name": "@cleverjs/toolkit",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "description": "Repositories, transactions, streams and bulk inserts for TypeScript services on Knex or MikroORM, with PostgreSQL and SQL Server",
   "main": "dist/index.js",
   "types": "dist/types/index.d.ts",
@@ -98,13 +98,13 @@
   "license": "MIT",
   "type": "commonjs",
   "peerDependencies": {
-    "@cleverjs/condition-builder": "^1.1.0 || ^2.0.0",
-    "@mikro-orm/core": "^7.2.13",
+    "@cleverjs/condition-builder": "^1.1.0 || ^2.0.0 || ^3.0.0",
+    "@mikro-orm/core": "^7.2.17",
     "knex": ">=3.3.0 <3.4.0",
     "kysely": ">=0.29.9 <0.30.0",
     "pg": "^8.0.0",
     "pg-copy-streams": "^7.0.0",
-    "tedious": "^20.0.0"
+    "tedious": "^20.6.0"
   },
   "peerDependenciesMeta": {
     "@cleverjs/condition-builder": {
@@ -133,13 +133,13 @@
     "tslib": "^2.8.1"
   },
   "devDependencies": {
-    "@cleverjs/condition-builder": "^2.0.0",
+    "@cleverjs/condition-builder": "^3.0.0",
     "@eslint/eslintrc": "^3.3.3",
     "@eslint/js": "^9.39.2",
-    "@mikro-orm/core": "^7.2.13",
-    "@mikro-orm/decorators": "^7.2.13",
-    "@mikro-orm/mssql": "^7.2.13",
-    "@mikro-orm/postgresql": "^7.2.13",
+    "@mikro-orm/core": "^7.2.17",
+    "@mikro-orm/decorators": "^7.2.17",
+    "@mikro-orm/mssql": "^7.2.17",
+    "@mikro-orm/postgresql": "^7.2.17",
     "@swc/cli": "^0.8.1",
     "@swc/core": "^1.15.33",
     "@trivago/prettier-plugin-sort-imports": "^6.0.2",
@@ -165,7 +165,7 @@
     "prettier": "^3.8.1",
     "source-map-support": "^0.5.21",
     "supertest": "^7.2.2",
-    "tedious": "^20.0.0",
+    "tedious": "^20.6.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.54.0",

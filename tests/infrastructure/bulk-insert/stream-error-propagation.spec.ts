@@ -38,7 +38,7 @@ describe('bulk insert stream error propagation (regression)', () => {
 
   beforeAll(async () => {
     conditionRegistry = new ConditionAdapterRegistry()
-    conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+    conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 
     db = knex({
       client: 'pg',

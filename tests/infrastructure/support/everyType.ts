@@ -161,20 +161,20 @@ export async function openEveryType({ forceUtcTimezone = true } = {}): Promise<I
     mikro: (mapper = mappers[0][1](), bulkInsertStrategy) =>
       new MikroRepository<EveryTypeEntity, TRow, 'id'>(scope, mapper, {
         entityClass: EveryTypeEntity,
-        conditionRegistry: registry(),
+        conditionRegistry: registry('postgresql'),
         bulkInsertStrategy,
       }),
     houses: (bulkInsertStrategy) =>
       new MikroRepository<HouseEntity, TRow, 'id'>(scope, new IdentityMapper<TRow>() as unknown as IMapper<TRow, HouseEntity>, {
         entityClass: HouseEntity,
-        conditionRegistry: registry(),
+        conditionRegistry: registry('postgresql'),
         bulkInsertStrategy,
       }),
     knex: (table = 'et_rows', bulkInsertStrategy) =>
       new KnexRepository<TRow, TRow, 'id'>(knexScope, new IdentityMapper<TRow>(), {
         table,
         primary: ['id'],
-        conditionRegistry: registry(),
+        conditionRegistry: registry('postgresql'),
         bulkInsertStrategy,
       }),
     saved: async () => {

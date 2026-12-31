@@ -191,7 +191,7 @@ export async function openEveryMssqlType({
   const repositoryOf =
     (entityClass: typeof MssqlTypesEntity) =>
     (bulkInsertStrategy?: IMikroBulkInsertStrategy): IRepository<TRow, 'id'> =>
-      new MikroRepository<BaseEntity, TRow, 'id'>(scope, mapper, { entityClass, conditionRegistry: registry(), bulkInsertStrategy })
+      new MikroRepository<BaseEntity, TRow, 'id'>(scope, mapper, { entityClass, conditionRegistry: registry('mssql'), bulkInsertStrategy })
   const bytesOf = [...Object.keys(columnTypes), 'dflt', 'initial', 'made'].map((name) => `convert(varbinary(max), ${name}) as ${name}`)
 
   return {

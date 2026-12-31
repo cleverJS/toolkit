@@ -206,7 +206,7 @@ After a deadlock or a conversion error, SQL Server ends the whole transaction. K
 
 ## MikroORM
 
-All entries but the last were seen in MikroORM 7.2.16, the newest release on 2026-12-27.
+All entries but the last were seen in MikroORM 7.2.16. The release notes of 7.2.17, the newest release on 2026-12-30, name no fix for them.
 
 ### A batch insert mixes up the ids
 
@@ -274,7 +274,7 @@ An `EntityManager` keeps a write that failed and sends it again with the next `f
 
 ## tedious
 
-`tedious` is the driver for SQL Server. Knex uses the version that the service installs. MikroORM brings its own, 20.6.0 with MikroORM 7.2.16.
+`tedious` is the driver for SQL Server. Knex uses the version that the service installs. MikroORM brings its own, 20.6.0 with MikroORM 7.2.17.
 
 ### A trigger that rolls back spoils the connection
 
@@ -313,7 +313,7 @@ When `tedious` 20.0.0 refuses a value in a `BulkLoad`, its error gives a reason 
 - **Issue:** the pull request [1827](https://github.com/tediousjs/tedious/pull/1827) adds the column and the row. It is merged and came with 20.3.10. The error below it can still show the value.
 - **The toolkit** puts the name of the column before the reason and leaves the value out. It also replaces the `AbortError` by the real error: `bulk-insert/shared/mssqlBulkLoad.ts`.
 - **For a service:** the message does not depend on the version of `tedious`. An example is `Column "price": Invalid number.`
-- **It can go** in part when the lowest allowed `tedious` is 20.3.10 or later. Messages without the value must stay, because they end up in logs. `refused-value.sqlserver.spec.ts` tests all of it.
+- **It stays,** although `tedious` names the column itself now. Its error can still show the value, and errors end up in logs. `refused-value.sqlserver.spec.ts` tests all of it.
 - **More:** [Which error the caller gets](bulk-insert.md#which-error-the-caller-gets)
 
 ## pg
@@ -338,6 +338,7 @@ These are fixed in the libraries, so the toolkit has no code for them. It only n
 | Fault in an older version | Kept out by |
 |---|---|
 | `tedious` ends the process when it reads a cursor of SQL Server ([410](https://github.com/tediousjs/tedious/issues/410)). Fixed in 20.2.0 | `@mikro-orm/mssql` 7.2.13 or later, which brings a newer one. Knex does not use this cursor |
+| `tedious` goes on without encryption when the server refuses it, although the service set `encrypt: true`. It then sends the password readable ([GHSA-wj7m-ffj3-574h](https://github.com/tediousjs/tedious/security/advisories/GHSA-wj7m-ffj3-574h)). Fixed in 20.3.7 | `tedious` 20.6.0 or later with Knex, and `@mikro-orm/mssql` 7.2.17 or later, which brings it |
 | MikroORM reports success for a transaction that PostgreSQL has rolled back ([8476](https://github.com/mikro-orm/mikro-orm/issues/8476)). Closed on 2026-10-22 | `@mikro-orm/core` 7.2.13 or later, with the driver package of the same version |
 | Kysely loses a connection of the pool each time SQL Server ends a transaction, because the rollback then fails ([2136](https://github.com/kysely-org/kysely/pull/2136)). Fixed in 0.29.7 | `kysely` 0.29.9 or later, also under `@mikro-orm/sql` |
 

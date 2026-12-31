@@ -340,7 +340,7 @@ describe.skipIf(!isSqlServerConfigured())('bulkInsert() of a MikroRepository for
   const savedTexts = async (): Promise<unknown[]> => owner.db('of_user.mt_table').pluck('txt').orderBy('id')
 
   const knexOdd = (): KnexRepository<TRow, TRow> => {
-    const config = { table: '[mt odd]', conditionRegistry: registry() }
+    const config = { table: '[mt odd]', conditionRegistry: registry('mssql') }
     return new KnexRepository<TRow, TRow>(new KnexConnectionScope(owner.db), new IdentityMapper<TRow>(), config)
   }
 

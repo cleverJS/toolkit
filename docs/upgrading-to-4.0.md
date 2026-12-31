@@ -22,7 +22,7 @@ Go through the page in this order:
 
 Skip this step if the service uses only Knex.
 
-Raise **all** `@mikro-orm/*` packages to the same version, 7.2.13 or later. That includes the driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, and `@mikro-orm/decorators` or `@mikro-orm/migrations` if you have them. Then check which Kysely the driver package brings:
+Raise **all** `@mikro-orm/*` packages to the same version, 7.2.13 or later, and for toolkit 4.3 or later 7.2.17. That includes the driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, and `@mikro-orm/decorators` or `@mikro-orm/migrations` if you have them. Then check which Kysely the driver package brings:
 
 ```bash
 pnpm why kysely

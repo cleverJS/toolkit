@@ -59,24 +59,40 @@ The commands name version ranges, because the toolkit accepts only versions clos
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" pg
 
 # SQL Server
-pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" "tedious@^20.0.0"
+pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" "tedious@^20.6.0"
 ```
+
+`tedious` before 20.6.0 has known security faults: see the [advisories of tedious](https://github.com/tediousjs/tedious/security/advisories).
 
 ### MikroORM
 
 ```bash
 # PostgreSQL
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder \
-  "@mikro-orm/core@^7.2.13" "@mikro-orm/postgresql@^7.2.13" "kysely@^0.29.9"
+  "@mikro-orm/core@^7.2.17" "@mikro-orm/postgresql@^7.2.17" "kysely@^0.29.9"
 
 # SQL Server
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder \
-  "@mikro-orm/core@^7.2.13" "@mikro-orm/mssql@^7.2.13" "kysely@^0.29.9"
+  "@mikro-orm/core@^7.2.17" "@mikro-orm/mssql@^7.2.17" "kysely@^0.29.9"
 ```
 
-**Keep all `@mikro-orm/*` packages on the same version.** The driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, brings the versions of Kysely and `tedious` that MikroORM works with. When only `@mikro-orm/core` is raised, the peer warning of the toolkit goes away and the old versions stay. With the `tedious` 20.0.0 of an old `@mikro-orm/mssql`, the first `stream()` on SQL Server ends the process.
+**Keep all `@mikro-orm/*` packages on the same version.** The driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, brings the versions of Kysely and `tedious` that MikroORM works with. When only `@mikro-orm/core` is raised, the peer warning of the toolkit goes away and the old versions stay. With the `tedious` 20.0.0 of an old `@mikro-orm/mssql`, the first `stream()` on SQL Server ends the process. Versions before 7.2.17 also have known security faults: see the [advisories of MikroORM](https://github.com/mikro-orm/mikro-orm/security/advisories).
 
 Entities that you declare with `defineEntity()` need nothing more. For decorators, also install `@mikro-orm/decorators`. Its entry `/legacy` serves the `experimentalDecorators` of TypeScript, and its `ReflectMetadataProvider` needs the package `reflect-metadata`. The entry `/es` serves standard decorators.
+
+### Encrypt the connection to SQL Server
+
+Neither Knex nor MikroORM encrypts the connection to SQL Server unless you ask for it. Without encryption, the password of the database goes over the network readable too. Set `encrypt` where the service connects:
+
+```typescript
+// Knex
+knex({ client: 'mssql', connection: { host, user, password, database, options: { encrypt: true } } })
+
+// MikroORM
+MikroORM.init({ /* your configuration */ driverOptions: { options: { encrypt: true } } })
+```
+
+The driver then also checks the certificate of the server, and refuses one that is self-signed. `trustServerCertificate: true` beside `encrypt` turns this check off. Use it only for a local test server, because with it anyone can pose as the server.
 
 ### Without a database
 
@@ -85,6 +101,15 @@ Entities that you declare with `defineEntity()` need nothing more. For decorator
 ```bash
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder
 ```
+
+### The version of the condition builder
+
+Take `@cleverjs/condition-builder` 3.x, which the commands above install. The toolkit also accepts 1.1 or later and 2.x, so that a service can raise the two packages one after the other. But the older versions let a client filter by columns that it should not reach. [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) says why, and what to change in the service.
+
+The examples in these pages are written for 3.x. With an older version, two things differ:
+
+- **The adapters take no argument:** `new KnexConditionAdapter()` in place of `new KnexConditionAdapter({ dialect: 'postgres' })`.
+- **`null` in a call of the builder is accepted.** In 2.x it means `IS NULL`, and in 1.x it finds no row. In 3.x it throws.
 
 ### Check the result
 
@@ -191,17 +216,7 @@ The drivers for bulk inserts are loaded at the first `bulkInsert()`. When one is
 
 The package is CommonJS, and named imports from an ES module work in every entry. `import` and `require` load the same copy.
 
-`@cleverjs/condition-builder` 2.0.0 is different. In an ES module, a named import of a class or function from it compiles, but fails when the service starts: `Named export 'ConditionBuilder' not found`. Import its default there and take the names from it. Types can be imported by name:
-
-```typescript
-import type { Condition } from '@cleverjs/condition-builder'
-import conditionBuilder from '@cleverjs/condition-builder'
-
-const { ConditionBuilder } = conditionBuilder
-const active: Condition = ConditionBuilder.create({ isActive: true }).build()
-```
-
-This concerns a service that runs as ES modules. When TypeScript compiles your service to CommonJS, named imports work.
+Named imports from `@cleverjs/condition-builder` work there from its version 3.0 on. With an older one the code compiles, but the service fails when it starts: `Named export 'ConditionBuilder' not found`. Raise that package then. The default import, which the older versions need, still works in 3.0.
 
 ## Keep one copy of the toolkit
 

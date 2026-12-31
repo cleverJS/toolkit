@@ -97,7 +97,7 @@ describe.skipIf(!isSqlServerConfigured()).each(['Knex', 'MikroORM'])('BulkLoad o
 
   function repository(options: TOptions = {}, entityClass: typeof LoadedEntity = LoadedEntity): IRepository<TRow, 'id'> {
     const table = entityClass === LoadedEntity ? 'bl_loaded' : 'bl_checked'
-    const config = { table, primary: ['id'], entityClass, conditionRegistry: registry() }
+    const config = { table, primary: ['id'], entityClass, conditionRegistry: registry('mssql') }
     if (library === 'Knex') {
       const bulkInsertStrategy = new MssqlBulkInsertStrategy(options)
       return new KnexRepository<TRow, TRow, 'id'>(new KnexConnectionScope(db), new IdentityMapper<TRow>(), { ...config, bulkInsertStrategy })

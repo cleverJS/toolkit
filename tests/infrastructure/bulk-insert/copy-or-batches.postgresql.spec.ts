@@ -311,7 +311,7 @@ describe('the bulk insert strategy of a MikroRepository on PostgreSQL', () => {
     })
 
     it.each(ofTheToolkit)('a repository class that names it in getTable() writes there, %s', async (_name, bulkInsertStrategy) => {
-      const config = { entityClass: EveryTypeEntity, conditionRegistry: registry(), bulkInsertStrategy }
+      const config = { entityClass: EveryTypeEntity, conditionRegistry: registry('postgresql'), bulkInsertStrategy }
 
       await new CopiesRepository(library.scope, mappers[0][1](), config).bulkInsert(sourceOf(rows('a', 'b')))
 

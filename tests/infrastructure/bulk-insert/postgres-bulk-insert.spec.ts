@@ -119,9 +119,9 @@ describe('PostgreSQL Bulk Insert', () => {
     // Initialize repository with the COPY strategy resolved from the Kysely dialect, with a pool of its own.
     scope = new MikroConnectionScope(em)
     const conditionAdapterRegistry = new ConditionAdapterRegistry()
-    conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
-    conditionAdapterRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
-    conditionAdapterRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+    conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
+    conditionAdapterRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: 'postgres' }))
+    conditionAdapterRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: 'postgres' }))
 
     const bulkInsertStrategy = resolveMikroBulkInsertStrategy({
       kysely: em.getKysely(),
@@ -438,7 +438,7 @@ describe('PostgreSQL Bulk Insert', () => {
     // COPY targeted the search_path instead of `mikro_bulk_test.scoped_products`.
     it('should COPY into a table in a non-default schema (getTable qualifies with schema)', async () => {
       const registry = new ConditionAdapterRegistry()
-      registry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+      registry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: 'postgres' }))
 
       const scopedRepository = new MikroRepository<ScopedProductEntity, ScopedProduct>(
         scope,

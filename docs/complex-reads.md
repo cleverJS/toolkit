@@ -63,7 +63,7 @@ A filter that comes from a user is usually a `Condition` of `@cleverjs/condition
 import { AdapterType, ConditionAdapterRegistry, KyselyConditionAdapter } from '@cleverjs/condition-builder'
 
 const conditions = new ConditionAdapterRegistry()
-conditions.register(AdapterType.KYSELY, new KyselyConditionAdapter())
+conditions.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: 'postgres' }))
 ```
 
 The reader takes the registry in its constructor and gets two more methods:
@@ -93,6 +93,8 @@ export class OrderTotalsReader {
 ```
 
 **The filter names the columns of the subquery,** here `id`, `name` and `total`. This is why the grouping is a subquery: a plain `where` cannot test a sum. For other names in the filter, pass a mapping: `serialize(condition, { fieldMapping: { customer: 'name' } })`. A name that is no column of the subquery is an error of the database.
+
+**A `Date` in the filter can miss rows** that MikroORM stored: on SQL Server, and on PostgreSQL in a `timestamp` column when the service does not run in UTC. [Stream a query of your own](streams.md#stream-a-query-of-your-own) says why, and what to give in its place. It holds for every query of your own, streamed or not.
 
 ## Read one page
 
@@ -170,7 +172,7 @@ Create it with its own registry:
 import { AdapterType, ConditionAdapterRegistry, KnexConditionAdapter } from '@cleverjs/condition-builder'
 
 const conditions = new ConditionAdapterRegistry()
-conditions.register(AdapterType.KNEX, new KnexConditionAdapter())
+conditions.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 const reader = new OrderTotalsReader(new KnexConnectionScope(knex), conditions)
 ```
 

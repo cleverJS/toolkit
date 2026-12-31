@@ -29,7 +29,7 @@ import {
 import { FallbackBulkInsertStrategy, KnexConnectionScope, KnexRepository } from '../../../src/knex'
 import { allowBulkLoad, IMikroBulkInsertStrategy, KyselyChunkedBulkInsertStrategy, MikroConnectionScope, MikroRepository } from '../../../src/mikro'
 
-import { caught, isSqlServerConfigured, settledWithin } from './calls'
+import { caught, dialectOf, isSqlServerConfigured, settledWithin } from './calls'
 import { connectionConfig, TDatabase } from './knexLedger'
 import { endSessions, runningRequestsSql } from './mssqlSessions'
 import { recordPostgresClientSql, recordSqlServerSql } from './sentSql'
@@ -194,11 +194,12 @@ const slowFunction: Record<TDatabase, string> = {
   mssql: 'create function ss_slow(@n int) returns int as begin declare @i int = 0; while @i < 200000 set @i += 1; return @n end',
 }
 
-export function registry(): ConditionAdapterRegistry {
+export function registry(database: TDatabase): ConditionAdapterRegistry {
   const conditionRegistry = new ConditionAdapterRegistry()
-  conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
-  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
-  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+  const dialect = dialectOf(database)
+  conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect }))
+  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect }))
+  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect }))
   return conditionRegistry
 }
 
@@ -213,7 +214,7 @@ function overKnex(database: TDatabase, program: string, { poolSize, driver, knex
   const db = knex({ ...config, log: { warn: () => undefined }, ...extra, pool })
   const scope = new KnexConnectionScope(db)
   const repository = <T extends { id: number }>(table: string): IRepository<T, 'id'> =>
-    new KnexRepository<T, T, 'id'>(scope, new IdentityMapper<T>(), { table, primary: ['id'], conditionRegistry: registry() })
+    new KnexRepository<T, T, 'id'>(scope, new IdentityMapper<T>(), { table, primary: ['id'], conditionRegistry: registry(database) })
 
   return {
     library: 'Knex',
@@ -224,7 +225,7 @@ function overKnex(database: TDatabase, program: string, { poolSize, driver, knex
     notes: new KnexRepository<INote, INote, 'id'>(scope, new IdentityMapper<INote>(), {
       table: 'ss_notes',
       primary: ['id'],
-      conditionRegistry: registry(),
+      conditionRegistry: registry(database),
     }),
     connections,
     select: ({ from = 'ss_rows', first = 1, last = ROWS } = {}) =>
@@ -243,12 +244,12 @@ function overKnex(database: TDatabase, program: string, { poolSize, driver, knex
 }
 
 export function knexNotes(
-  { scope }: IStreamTarget,
+  { scope, database }: IStreamTarget,
   table = 'ss_notes',
   bulkInsertStrategy?: IBulkInsertStrategy<Knex>,
   hooks?: IRepositoryHooks<INote>
 ): KnexRepository<INote, INote, 'id'> {
-  const config = { table, primary: ['id'], conditionRegistry: registry(), bulkInsertStrategy, hooks }
+  const config = { table, primary: ['id'], conditionRegistry: registry(database), bulkInsertStrategy, hooks }
   return new KnexRepository<INote, INote, 'id'>(scope as IConnectionScope<Knex>, new IdentityMapper<INote>(), config)
 }
 
@@ -258,8 +259,12 @@ export function notesInBatches(target: IStreamTarget, batchSize = 100): INotes {
     : mikroNotes(target, new KyselyChunkedBulkInsertStrategy(batchSize))
 }
 
-export function mikroNotes({ scope }: IStreamTarget, bulkInsertStrategy?: IMikroBulkInsertStrategy, hooks?: IRepositoryHooks<INote>): INotes {
-  const config = { entityClass: NoteEntity, conditionRegistry: registry(), bulkInsertStrategy, hooks }
+export function mikroNotes(
+  { scope, database }: IStreamTarget,
+  bulkInsertStrategy?: IMikroBulkInsertStrategy,
+  hooks?: IRepositoryHooks<INote>
+): INotes {
+  const config = { entityClass: NoteEntity, conditionRegistry: registry(database), bulkInsertStrategy, hooks }
   return new MikroRepository<BaseEntity, INote, 'id'>(scope as unknown as MikroConnectionScope, new IdentityMapper<INote>() as never, config)
 }
 
@@ -299,7 +304,7 @@ async function overMikro(database: TDatabase, program: string, options: ITargetO
   const orm = await initOrm(database, program, connections, options)
   const scope = new MikroConnectionScope(orm.em)
   const repository = <T extends { id: number }>(entityClass: new () => BaseEntity): IRepository<T, 'id'> =>
-    new MikroRepository<BaseEntity, T, 'id'>(scope, new IdentityMapper<T>() as never, { entityClass, conditionRegistry: registry() })
+    new MikroRepository<BaseEntity, T, 'id'>(scope, new IdentityMapper<T>() as never, { entityClass, conditionRegistry: registry(database) })
 
   return {
     library: 'MikroORM',
@@ -309,7 +314,7 @@ async function overMikro(database: TDatabase, program: string, options: ITargetO
     repositories: { ss_rows: repository(RowEntity), ss_failing: repository(FailingEntity) },
     notes: new MikroRepository<BaseEntity, INote, 'id'>(scope, new IdentityMapper<INote>() as never, {
       entityClass: NoteEntity,
-      conditionRegistry: registry(),
+      conditionRegistry: registry(database),
     }),
     connections,
     select: ({ from = 'ss_rows', first = 1, last = ROWS } = {}) =>

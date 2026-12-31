@@ -25,9 +25,9 @@ describe('MikroRepository', () => {
 
   beforeAll(async () => {
     conditionAdapterRegistry = new ConditionAdapterRegistry()
-    conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
-    conditionAdapterRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
-    conditionAdapterRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+    conditionAdapterRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
+    conditionAdapterRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: 'postgres' }))
+    conditionAdapterRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: 'postgres' }))
 
     // Initialize MikroORM with PostgreSQL
     orm = await MikroORM.init({

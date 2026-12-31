@@ -52,7 +52,7 @@ interface IItemRow { order_id: number; product: string }
 
 const scope = new KnexConnectionScope(knex({ client: 'pg', connection: process.env.DATABASE_URL }))
 const conditionRegistry = new ConditionAdapterRegistry()
-conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 
 const orders = new KnexRepository<IOrderRow, IOrder, 'id'>(scope, new FieldMapper({ customerName: 'customer_name' }), {
   table: 'orders',
@@ -71,8 +71,6 @@ const orderService = new OrderService(scope, orders, items)
 - **The registry** holds the adapter that turns a search condition, as in `ordersOf()`, into a Knex query. A new registry is empty, and without the adapter the first call with a condition fails.
 - **The scope** keeps track of the open transaction. Give the same instance to all repositories. A Knex query of your own joins the transaction only when you build it on `scope.getConnection()`: see [Complex reads](docs/complex-reads.md).
 - **The tables** of the example are `orders (id, customer_name)` with a generated `id`, and `order_items (order_id, product)`.
-
-In a service that runs as ES modules, `@cleverjs/condition-builder` needs [another form of import](docs/installation.md#es-modules).
 
 With MikroORM you create `MikroConnectionScope` and `MikroRepository` instead, with [the adapters for MikroORM](docs/repositories.md), and `OrderService` stays as it is. For another library, implement `IRepository` and `IConnectionScope` yourself. The toolkit has no other implementation.
 

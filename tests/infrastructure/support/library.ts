@@ -100,8 +100,8 @@ export async function openLibrary(extraEntities: EntitySchema[] = []): Promise<I
   await orm.schema.create()
 
   const conditionRegistry = new ConditionAdapterRegistry()
-  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
-  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: 'postgres' }))
+  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: 'postgres' }))
 
   const scope = new MikroConnectionScope(orm.em)
   const writers = new MikroRepository<WriterEntity, IWriter, 'id'>(scope, new MikroIdentityMapper<IWriter, WriterEntity>(WriterEntity), {

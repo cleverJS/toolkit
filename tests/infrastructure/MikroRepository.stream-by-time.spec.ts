@@ -110,7 +110,7 @@ describe.each(databases)('MikroRepository.stream() with a Date in the condition,
     const timed = new KnexRepository<ITimed, ITimed, 'id'>(new KnexConnectionScope(db), new IdentityMapper<ITimed>(), {
       table: 'st_timed',
       primary: ['id'],
-      conditionRegistry: registry(),
+      conditionRegistry: registry(database),
     })
 
     const { found, streamed } = await rowsOf(timed, column)
@@ -135,7 +135,10 @@ describe.each(databases)('MikroRepository.stream() with a Date in the condition,
         ? MsSqlMikroORM.init({ ...common, ...options, driverOptions: { options: { trustServerCertificate: true } } })
         : PostgreSqlMikroORM.init({ ...common, ...options }))
       const mapper = new IdentityMapper<ITimed>() as unknown as IMapper<ITimed, BaseEntity>
-      timed = new MikroRepository(new MikroConnectionScope(orm.em.fork()), mapper, { entityClass: TimedEntity, conditionRegistry: registry() })
+      timed = new MikroRepository(new MikroConnectionScope(orm.em.fork()), mapper, {
+        entityClass: TimedEntity,
+        conditionRegistry: registry(database),
+      })
     })
 
     afterAll(() => orm.close(true))

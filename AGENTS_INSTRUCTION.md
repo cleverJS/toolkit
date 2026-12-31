@@ -27,7 +27,7 @@ import { writeRow, peekAndReplayStream, readLines, inBatches, StreamLimit } from
 
 > Engine-bound symbols (`KnexRepository`, `MikroRepository`, `KnexConnectionScope`, `MikroConnectionScope`, all concrete bulk-insert strategies) are **not** exported from the root barrel `@cleverjs/toolkit` — import from `/knex` or `/mikro` subpath so peers stay optional.
 
-> CommonJS package. Named imports from ES modules work since 4.1 (`pnpm check:esm` guards it). `@cleverjs/condition-builder` 2.0.0 does not have this yet: from an ES module use its default import.
+> CommonJS package. Named imports from ES modules work since 4.1 (`pnpm check:esm` guards it), and from `@cleverjs/condition-builder` since its 3.0. From its 2.x, use the default import in an ES module.
 
 ---
 
@@ -62,7 +62,9 @@ interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity 
 
 **Constraints:**
 - `findAll` / `findPartial` / `stream`: when `paginator` is provided with `limit > 1`, `sort` is **required** (throws otherwise); `stream` needs it with any `paginator`.
-- `conditionRegistry` starts empty: register `KnexConditionAdapter` (`AdapterType.KNEX`), or `MikroOrmConditionAdapter` (`AdapterType.MIKROORM`) plus `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `stream()`. Without it, the first call with a condition throws `Serializer '...' not registered`.
+- `conditionRegistry` starts empty: register `KnexConditionAdapter` (`AdapterType.KNEX`), or `MikroOrmConditionAdapter` (`AdapterType.MIKROORM`) plus `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `stream()`. Without it, the first call with a condition throws `Serializer '...' not registered`. Each adapter takes `{ dialect: 'postgres' }` or `{ dialect: 'mssql' }`, the database of the connection; `KnexConditionAdapter` throws for a wrong name, the other two do not notice it. (condition-builder 1.x and 2.x: no argument.)
+- `null` or `undefined` in a call of the builder throws, also in `create({ field: null })`. `IS NULL`: `.where('field').isNull()` or `{ field: { $isnull: true } }`. (condition-builder 2.x: `null` means `IS NULL`; 1.x: it finds no row.)
+- `$ilike` on SQL Server is sent as `LIKE`, and the collation of the column decides about upper and lower case. (condition-builder 1.x and 2.x: an SQL error with `MikroRepository`.)
 - A condition without fields matches every row, also in `update()` and `delete()`.
 - `findPartial` and `insertMany` do not map their result. `findPartial`: column names with Knex, property names plus the primary key with MikroORM. `insertMany`: the saved rows with Knex, the primary keys with MikroORM.
 - `insertMany` (4.1): at most `batchSize` rows in one `INSERT` (default 1000, lowered to what the database takes; not a positive integer: throws, nothing sent). Several statements run in one transaction, the open one of the scope or an own one: an awaited call saves all rows or none. Not awaited inside `scope.transaction()`, it can be saved in part without an error of the transaction. MikroORM cuts further by its own `batchSize` (300) when the mapper returns entities. From about 10,000 rows use `bulkInsert()`, unless the ids are needed.
@@ -309,7 +311,7 @@ stream<R>(query, options?: { idleMs?: number }): Promise<Readable & AsyncIterabl
 - Needs no transaction: it holds one pool connection until it ends, fails, is stopped, or nobody takes a row for `idleMs` (default 5 minutes, code `ERR_STREAM_IDLE`). A service may return it to the controller. `repository.stream(payload, { idleMs })` reads the same way. The type of the options, `IRowStreamOptions`, comes from the root, `/knex` and `/mikro`.
 - Report whose parts must agree: in `scope.transaction()` (`repeatable read` on PostgreSQL, `serializable` on SQL Server) write all parts to a file, send the file after the transaction. Never send the HTTP answer inside the transaction. MikroORM: `count()` and `findAll()` apply the filters of the entity, `repository.stream()` and `scope.stream()` do not. Put these filters into the `condition` or the query of every part, else the total is lower than the number of rows, and the report can show deleted rows or those of another tenant.
 - One select only, never a text that writes: outside a transaction, an early stop undoes the write without an error (`knex.raw()` on SQL Server). (PostgreSQL can lose the rows of a second statement without an error). MikroORM on SQL Server: no second statement, `for json` / `for xml` / `into` / `declare`, at most 2094 parameters, no column named `ROWSTAT` (lost without an error), and the stream shows no single moment: a row whose sort value changes meanwhile can be missing or come twice (use a `serializable` transaction when every row must come once). Kysely plugins added to the query do not change the rows. `.timeout()` / `.options()` of a Knex query are ignored.
-- MikroORM on SQL Server: in a Kysely query give a time as text, not as `Date`. Kysely sends a `Date` as `datetime` (up to 2 ms off), so a comparison with `datetime2` can miss rows. `repository.stream()` finds the rows of `findAll()` (4.1). A row for which the mapper returns nothing is left out of `repository.stream()` without an error.
+- MikroORM on SQL Server: in a Kysely query give a time as text, not as `Date`. Kysely sends a `Date` as `datetime` (up to 2 ms off), so a comparison with `datetime2` can miss rows. On PostgreSQL the same holds for a `timestamp` column in a process outside UTC: MikroORM stores UTC, Kysely sends the clock of the process. Give `date.toISOString()`; `timestamptz` is not affected. This includes a `Date` in a `Condition` that you apply to your own query. `repository.stream()` finds the rows of `findAll()` (4.1). A row for which the mapper returns nothing is left out of `repository.stream()` without an error.
 - Knex on SQL Server with READ_COMMITTED_SNAPSHOT OFF: a resting reader keeps some rows locked.
 
 ---
@@ -679,7 +681,7 @@ const mapper = new FieldMapper<User, UserRow>({ name: 'full_name' })
 const knex = Knex({ client: 'pg', connection: '...' })
 const scope = new KnexConnectionScope(knex)
 const conditionRegistry = new ConditionAdapterRegistry()
-conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter())
+conditionRegistry.register(AdapterType.KNEX, new KnexConditionAdapter({ dialect: 'postgres' }))
 const repo = new KnexRepository<UserRow, User, 'id'>(scope, mapper, {
   table: 'users',
   primary: ['id'],
@@ -713,10 +715,10 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 
 | Dependency | Required for |
 |---|---|
-| `@cleverjs/condition-builder` | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
-| `@mikro-orm/core` (`^7.2.13`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
+| `@cleverjs/condition-builder` (`^1.1.0 \|\| ^2.0.0 \|\| ^3.0.0`; take 3.x, the older ones have security faults) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
+| `@mikro-orm/core` (`^7.2.17`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (`>=0.29.9 <0.30.0`) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |
 | `knex` (`>=3.3.0 <3.4.0`) | `KnexRepository`, `KnexConnectionScope`, knex-side bulk insert strategies |
 | `pg`, `pg-copy-streams` | COPY: `PostgresBulkInsertStrategy` (knex, throws without them) / `PostgresCopyBulkInsertStrategy` (Mikro, inserts in batches without them and warns once) |
-| `tedious` (`^20.0.0`) | MSSQL driver — `MssqlBulkInsertStrategy` (knex) and `MssqlBulkLoadBulkInsertStrategy` (Mikro). Loaded on first MSSQL bulk insert, not at import. |
+| `tedious` (`^20.6.0`; older ones have security faults) | MSSQL driver — `MssqlBulkInsertStrategy` (knex) and `MssqlBulkLoadBulkInsertStrategy` (Mikro). Loaded on first MSSQL bulk insert, not at import. |

@@ -167,7 +167,8 @@ describe.each(databases)('the types that MikroORM brings itself, on %s', (databa
   function repository(bulkInsertStrategy?: IMikroBulkInsertStrategy): MikroRepository<BaseEntity, TRow, 'id'> {
     const mapper = new IdentityMapper<TRow>() as unknown as IMapper<TRow, BaseEntity>
     const scope = new MikroConnectionScope(orm.em.fork())
-    return new MikroRepository<BaseEntity, TRow, 'id'>(scope, mapper, { entityClass: TypedEntity, conditionRegistry: registry(), bulkInsertStrategy })
+    const config = { entityClass: TypedEntity, conditionRegistry: registry(database), bulkInsertStrategy }
+    return new MikroRepository<BaseEntity, TRow, 'id'>(scope, mapper, config)
   }
 
   async function storedTexts(columns: string[]): Promise<unknown[]> {

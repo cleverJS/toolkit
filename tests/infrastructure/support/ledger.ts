@@ -8,7 +8,7 @@ import type { Connection } from 'tedious'
 import { MikroIdentityMapper } from '../../../src'
 import { IMikroBulkInsertStrategy, MikroConnectionScope, MikroRepository } from '../../../src/mikro'
 
-import { createRowsViewSql } from './calls'
+import { createRowsViewSql, dialectOf } from './calls'
 import { recordPostgresSql, recordSqlServerSql } from './sentSql'
 
 export {
@@ -153,8 +153,8 @@ export async function connectLedger(
   const orm = await initOrm(database, { sent, sqlTexts }, driverOptions, entities, poolSize)
 
   const conditionRegistry = new ConditionAdapterRegistry()
-  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter())
-  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter())
+  conditionRegistry.register(AdapterType.KYSELY, new KyselyConditionAdapter({ dialect: dialectOf(database) }))
+  conditionRegistry.register(AdapterType.MIKROORM, new MikroOrmConditionAdapter({ dialect: dialectOf(database) }))
 
   const scope = new MikroConnectionScope(orm.em)
   const items = new MikroRepository<ItemEntity, IItem, 'id'>(scope, new MikroIdentityMapper<IItem, ItemEntity>(ItemEntity), {
