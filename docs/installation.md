@@ -59,8 +59,10 @@ The commands name version ranges, because the toolkit accepts only versions clos
 pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" pg
 
 # SQL Server
-pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" "tedious@^20.0.0"
+pnpm add @cleverjs/toolkit @cleverjs/condition-builder "knex@~3.3.0" "tedious@^20.6.0"
 ```
+
+`tedious` before 20.6.0 has known security faults: see the [advisories of tedious](https://github.com/tediousjs/tedious/security/advisories).
 
 ### MikroORM
 
@@ -77,6 +79,20 @@ pnpm add @cleverjs/toolkit @cleverjs/condition-builder \
 **Keep all `@mikro-orm/*` packages on the same version.** The driver package, `@mikro-orm/postgresql` or `@mikro-orm/mssql`, brings the versions of Kysely and `tedious` that MikroORM works with. When only `@mikro-orm/core` is raised, the peer warning of the toolkit goes away and the old versions stay. With the `tedious` 20.0.0 of an old `@mikro-orm/mssql`, the first `stream()` on SQL Server ends the process. Versions before 7.2.17 also have known security faults: see the [advisories of MikroORM](https://github.com/mikro-orm/mikro-orm/security/advisories).
 
 Entities that you declare with `defineEntity()` need nothing more. For decorators, also install `@mikro-orm/decorators`. Its entry `/legacy` serves the `experimentalDecorators` of TypeScript, and its `ReflectMetadataProvider` needs the package `reflect-metadata`. The entry `/es` serves standard decorators.
+
+### Encrypt the connection to SQL Server
+
+Neither Knex nor MikroORM encrypts the connection to SQL Server unless you ask for it. Without encryption, the password of the database goes over the network readable too. Set `encrypt` where the service connects:
+
+```typescript
+// Knex
+knex({ client: 'mssql', connection: { host, user, password, database, options: { encrypt: true } } })
+
+// MikroORM
+MikroORM.init({ /* your configuration */ driverOptions: { options: { encrypt: true } } })
+```
+
+The driver then also checks the certificate of the server, and refuses one that is self-signed. `trustServerCertificate: true` beside `encrypt` turns this check off. Use it only for a local test server, because with it anyone can pose as the server.
 
 ### Without a database
 

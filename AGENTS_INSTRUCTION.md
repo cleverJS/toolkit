@@ -721,4 +721,4 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 | `kysely` (`>=0.29.9 <0.30.0`) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |
 | `knex` (`>=3.3.0 <3.4.0`) | `KnexRepository`, `KnexConnectionScope`, knex-side bulk insert strategies |
 | `pg`, `pg-copy-streams` | COPY: `PostgresBulkInsertStrategy` (knex, throws without them) / `PostgresCopyBulkInsertStrategy` (Mikro, inserts in batches without them and warns once) |
-| `tedious` (`^20.0.0`) | MSSQL driver — `MssqlBulkInsertStrategy` (knex) and `MssqlBulkLoadBulkInsertStrategy` (Mikro). Loaded on first MSSQL bulk insert, not at import. |
+| `tedious` (`^20.6.0`; older ones have security faults) | MSSQL driver — `MssqlBulkInsertStrategy` (knex) and `MssqlBulkLoadBulkInsertStrategy` (Mikro). Loaded on first MSSQL bulk insert, not at import. |
