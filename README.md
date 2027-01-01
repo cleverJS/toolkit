@@ -51,7 +51,7 @@ The Mikro-side `PostgresCopyBulkInsertStrategy` takes a `pg.Pool` directly so th
 **For SQL Server bulk insert (TDS BulkLoad):**
 
 ```bash
-pnpm add tedious    # v19 or v20; @mikro-orm/mssql brings v20
+pnpm add "tedious@^20.6.0"    # older versions have security faults; @mikro-orm/mssql 7.2.17 brings 20.6.0
 ```
 
 The Mikro-side `MssqlBulkLoadBulkInsertStrategy` takes a caller-managed `ITediousConnectionFactory`; you control connection lifecycle (pool or per-call).

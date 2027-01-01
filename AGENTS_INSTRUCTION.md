@@ -532,4 +532,4 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 | `knex` | `KnexRepository`, `KnexConnectionScope`, knex-side bulk insert strategies |
 | `pg` | PostgreSQL driver — shared between MikroORM (via `new PostgresDialect({ pool })`) and `PostgresCopyBulkInsertStrategy` |
 | `pg-copy-streams` | `PostgresBulkInsertStrategy` (knex) / `PostgresCopyBulkInsertStrategy` (Mikro) |
-| `tedious` (v19 or v20) | MSSQL driver — `MssqlBulkInsertStrategy` (knex) and `MssqlBulkLoadBulkInsertStrategy` (Mikro). Loaded on first MSSQL bulk insert, not at import. |
+| `tedious` (`^20.6.0`; the older versions have security faults) | MSSQL driver — `MssqlBulkInsertStrategy` (knex) and `MssqlBulkLoadBulkInsertStrategy` (Mikro). Loaded on first MSSQL bulk insert, not at import. |

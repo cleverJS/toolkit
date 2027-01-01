@@ -90,7 +90,7 @@
     "kysely": ">=0.27.0",
     "pg": "^8.0.0",
     "pg-copy-streams": "^7.0.0",
-    "tedious": "^19.0.0 || ^20.0.0"
+    "tedious": "^20.6.0"
   },
   "peerDependenciesMeta": {
     "@cleverjs/condition-builder": {
@@ -150,7 +150,7 @@
     "prettier": "^3.8.1",
     "source-map-support": "^0.5.21",
     "supertest": "^7.2.2",
-    "tedious": "^20.0.0",
+    "tedious": "^20.6.0",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.54.0",
