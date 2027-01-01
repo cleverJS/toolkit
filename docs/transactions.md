@@ -25,6 +25,7 @@ These rules prevent lost data. The sections behind the links give the reasons:
 - **Await every call, one after another.** Do not use `Promise.all` [inside a transaction](#rules-inside-a-transaction).
 - **Raw queries, and transactions that the toolkit did not open,** are [not covered](#what-rollback-only-does-not-cover) by this protection.
 - **To repeat a transaction after a deadlock,** run the [outermost one](#retry-a-deadlock) again.
+- **On PostgreSQL, a write can wait for another transaction for ever.** Set [a limit](#limit-the-wait-for-a-row).
 
 SQL Server ends a transaction in cases where PostgreSQL does not. If the service uses it, read [that section](#sql-server) too.
 
@@ -284,6 +285,47 @@ async function transactionWithRetry<T>(
 
 - **Use [`isDeadlock()`](database-errors.md), not an `instanceof` check.** It recognises deadlocks and serialization failures of both databases, also inside a `TransactionRolledBackError`. A serialization failure at the commit does not arrive as an exception class of MikroORM.
 - **Build the data inside `work`.** It runs again from the start. With MikroORM, a new related entity keeps the id that the failed attempt gave it, so do not reuse objects from an earlier attempt.
+
+## Limit the wait for a row
+
+When two transactions change the same row, the second one waits until the first one ends. An insert waits in the same way when somebody is deleting the row that it refers to. PostgreSQL sets no limit for this by default. So one transaction that hangs can stop many requests, and each of them holds a connection of the pool.
+
+**On PostgreSQL, set `lock_timeout` for the connections of your service.** The value is in milliseconds:
+
+```typescript
+// Knex
+knex({ client: 'pg', connection: { host, user, password, database, options: '-c lock_timeout=5000' } })
+
+// MikroORM
+MikroORM.init({ /* your configuration */ driverOptions: { lock_timeout: 5000 } })
+```
+
+Both set the same thing. The types of Knex do not know `lock_timeout`, so there it goes into the text of `options`.
+
+A longer wait now fails, and [`isLockTimeout()`](database-errors.md) recognizes the error. Catch it outside the transaction:
+
+```typescript
+import { isLockTimeout } from '@cleverjs/toolkit'
+
+try {
+  await teamService.rename(teamId, name)
+} catch (error) {
+  if (isLockTimeout(error)) {
+    throw new Error('Somebody else is changing this team. Try again.', { cause: error })
+  }
+  throw error
+}
+```
+
+- **The limit counts for each wait, not for the whole transaction.** With a limit of 5 seconds, a transaction can wait 4 seconds for one row and 4 seconds for the next.
+- **It holds for every query on these connections,** raw queries and the migrations of MikroORM included. A migration that waits too long for a table then fails, and nothing of it is applied. Without a limit it waits, and other requests for that table wait behind it.
+- **PgBouncer refuses the setting** unless its own configuration allows it: see [`ignore_startup_parameters`](https://www.pgbouncer.org/config.html). Listed there, the setting is ignored and limits nothing. Behind PgBouncer, give the limit to the database user instead: `alter role my_service set lock_timeout = '5s'`.
+- **[`scope.lock()`](named-locks.md) keeps its own `waitMs`,** also a longer one. After it, your limit holds again.
+- **For one transaction that may wait longer,** change the limit with its first query: `set local lock_timeout = 0` means no limit. Send it through `scope.getConnection()`. The change ends with the transaction.
+
+**On SQL Server, the request timeout of the driver is the limit.** It ends every query that takes too long, by default after 15 seconds with Knex and 60 seconds with MikroORM. The driver has no setting for locks alone. `set lock_timeout` does not help either: sent as a query of its own, it [lasts only for that query](#keep-xact_abort-off).
+
+Why the toolkit has no option of its own for this is in [ADR 0008](adr/0008-lock-waits-are-limited-by-the-connection.md).
 
 ## SQL Server
 

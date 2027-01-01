@@ -8,7 +8,7 @@
 |---|---|
 | Node.js | 22.17 or later |
 | PostgreSQL | 17 or later, tested on 18 |
-| SQL Server | tested on 2019 |
+| SQL Server | 2019 or later, tested on 2019 |
 
 The repositories and transactions also accept other databases of Knex and MikroORM, such as MySQL or SQLite, but the tests hardly cover them. There, `bulkInsert()` writes in batches. `scope.lock()` and `scope.stream()` throw, and the functions that recognise a database error always return `false`.
 
@@ -104,9 +104,40 @@ pnpm add @cleverjs/toolkit @cleverjs/condition-builder
 
 ### The version of the condition builder
 
-The toolkit accepts only `@cleverjs/condition-builder` 3.x, which the commands above install. The older versions let a client filter by columns that it should not reach.
+The toolkit accepts `@cleverjs/condition-builder` 3.1 or a later 3.x, which the commands above install. Versions 1.x and 2.x let a client filter by columns that it should not reach. Version 3.0 brings the driver `mysql2` into services that have no MySQL.
 
 A service that still has 1.x or 2.x raises both packages in one step. It does not compile against 3.0 without changes: [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) says what to change.
+
+### Keep unused packages out
+
+The toolkit marks the database packages as optional, but pnpm installs all of them anyway, such as `knex` and `tedious` in a service with MikroORM on PostgreSQL. GitHub Packages leaves the mark out of its answer, so pnpm takes them for required ([report](https://github.com/orgs/community/discussions/51104)). Nothing loads them, but they make the image of the service larger, and a security scanner reports their faults.
+
+Tell pnpm in the `pnpm-workspace.yaml` of your service which packages the toolkit and the condition builder should go without. For MikroORM on PostgreSQL:
+
+```yaml
+overrides:
+  "@cleverjs/toolkit>knex": "-"
+  "@cleverjs/toolkit>tedious": "-"
+  "@cleverjs/condition-builder>knex": "-"
+```
+
+Other services leave out other packages:
+
+| Your service uses | `@cleverjs/toolkit>` | `@cleverjs/condition-builder>` |
+|---|---|---|
+| MikroORM, PostgreSQL | `knex`, `tedious` | `knex` |
+| MikroORM, SQL Server | `knex`, `pg`, `pg-copy-streams` | `knex` |
+| Knex, PostgreSQL | `@mikro-orm/core`, `kysely`, `tedious` | `@mikro-orm/core`, `kysely` |
+| Knex, SQL Server | `@mikro-orm/core`, `kysely`, `pg`, `pg-copy-streams` | `@mikro-orm/core`, `kysely` |
+
+Then run `pnpm install` and commit the lockfile. In a service with MikroORM on PostgreSQL, `node_modules` became 12 MB instead of 82 MB.
+
+- **List only packages that the service does not use.** The toolkit may not find a package that is listed here, even when the service installs it itself. Take the line out when you begin to use the package.
+- **Keep the name before the `>`.** A line with only `knex` removes Knex from every package of the service, also from one that needs it.
+- **Copy `pnpm-workspace.yaml` in the Dockerfile,** beside `package.json` and the lockfile. Without it, `pnpm install --frozen-lockfile` stops with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`. With pnpm 10 the same lines can stand in `package.json` instead, under `pnpm.overrides`. pnpm 11 no longer reads them there.
+- **`packageExtensions` is not enough.** It can add the missing mark, but the packages stay when they are in the lockfile already.
+
+This was checked with pnpm 10.7.0 and 10.34.10, not with npm or yarn.
 
 ### Check the result
 
@@ -191,7 +222,7 @@ The drivers for bulk inserts are loaded at the first `bulkInsert()`. When one is
 
 - [Repositories](repositories.md): `FieldMapper`, `IdentityMapper`, `MikroFieldMapper`, `MikroIdentityMapper`, `listWithPagination`, `buildPrimaryKeyCondition`. Types: `IRepository`, `IMapper`, `IRepositoryHooks`, `IFindAll`, `IFindAllWithSelect`, `ISort`, `FieldMapping`, `TPrimaryKeyPayload`, `TPrimaryKeyValue`.
 - [Transactions](transactions.md) and [named locks](named-locks.md): `TransactionRolledBackError`, `LockNotGrantedError`. Types: `IConnectionScope`, `ITransactionLock`, `TransactionOptions`, `IsolationLevel`.
-- [Database errors](database-errors.md): `isUniqueViolation`, `isForeignKeyViolation`, `isDeadlock`.
+- [Database errors](database-errors.md): `isUniqueViolation`, `isForeignKeyViolation`, `isDeadlock`, `isLockTimeout`.
 - [Streams](streams.md) and [bulk insert](bulk-insert.md). Types: `IRowStreamOptions`, `IBulkInsertStrategy`, `IBulkInsertOptions`.
 - [Utilities](utilities.md): `Paginator`, `Cloner`, `StructuredCloner`, `JSONCloner`, `CLONEABLE`, `removeNullish`, `removeUndefined`, `isEmptyObject`, `isPlainObject`, `getKeyByValue`, `intersect`, `convertToBoolean`, `isInstanceOf`, `isInstanceOfByCondition`, `isExactInstanceOf`, `peekAndReplayStream`. Types: `IPaginatorOptions`, `ICloner`, `ICloneable`, `TClass`, `PropertySchema`.
 

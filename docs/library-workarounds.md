@@ -8,7 +8,7 @@ Some code of the toolkit is there only because a library, a driver or the databa
 A design choice of the toolkit is not listed here. Those are in the [decision records](adr/README.md).
 
 - [All entries](#all-entries)
-- [Knex](#knex), [Kysely](#kysely), [MikroORM](#mikroorm), [tedious](#tedious), [pg](#pg)
+- [Knex](#knex), [Kysely](#kysely), [MikroORM](#mikroorm), [tedious](#tedious), [pg](#pg), [GitHub Packages](#github-packages)
 - [Faults that the allowed versions keep out](#faults-that-the-allowed-versions-keep-out)
 - [Add an entry](#add-an-entry)
 - [When you raise the version of a library](#when-you-raise-the-version-of-a-library)
@@ -45,6 +45,7 @@ In the entries, a path such as `scope/KnexConnectionScope.ts` starts in `src/inf
 | tedious | [The request timeout counts the whole load](#the-request-timeout-counts-the-whole-load) | `ETIMEOUT` in a long load. **Not cured** | not reported yet |
 | tedious | [A refused value hides behind another error](#a-refused-value-hides-behind-another-error) | an error that names the column | fixed in 20.3.10 for the column |
 | pg | [A cursor waits for ever when the connection is lost](#a-cursor-waits-for-ever-when-the-connection-is-lost) | sessions `idle in transaction` during a stream | [2468](https://github.com/brianc/node-postgres/issues/2468), open |
+| GitHub Packages | [Optional packages look required](#optional-packages-look-required) | drivers that nobody uses in `node_modules`. **Not cured** | [51104](https://github.com/orgs/community/discussions/51104), open |
 
 ## Knex
 
@@ -330,6 +331,19 @@ The streams of Knex and Kysely on PostgreSQL use the package `pg-cursor`. When t
 - **Not covered:** `.stream()` of a Knex or Kysely query. Use `scope.stream()`.
 - **It stays, probably,** also after a fix, because it is faster and has the idle limit. `scope-stream.lost-session.spec.ts` tests it.
 - **More:** [ADR 0003](adr/0003-streams-read-with-our-own-reader.md), [Which moment the rows show](streams.md#which-moment-the-rows-show)
+
+## GitHub Packages
+
+This is the registry that the toolkit is published to.
+
+### Optional packages look required
+
+The toolkit marks its database packages as optional in `peerDependenciesMeta`. The registry leaves this field out when a package manager asks for the package. So pnpm with `autoInstallPeers`, its default, installs all of them. Seen in toolkit 4.4.0 with pnpm 10.7.0 and 10.34.10.
+
+- **Issue:** [51104](https://github.com/orgs/community/discussions/51104), open since March 2023, looked at on 2027-01-01. Users quote the support of GitHub from December 2025: a fix is not likely soon.
+- **The toolkit does not cure this.** The service names the packages it does not use: see [Keep unused packages out](installation.md#keep-unused-packages-out).
+- **For a service:** the packages are never loaded. They take space, and a security scanner reports their faults.
+- **It can go** when the answer of the registry has the field: `npm view @cleverjs/toolkit peerDependenciesMeta` then prints it.
 
 ## Faults that the allowed versions keep out
 

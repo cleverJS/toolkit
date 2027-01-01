@@ -8,6 +8,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.5.0] - 2027-01-01
+
+This version makes three failures easier to answer: a row that is not there, a page that cannot exist, and a wait for a lock that takes too long. It also demands `@cleverjs/condition-builder` 3.1.
+
+### Act or check before you upgrade
+
+- **Raise `@cleverjs/condition-builder` to 3.1.0 or later in the same step.** Before, 3.0.0 was enough. Version 3.0.0 brings the driver `mysql2` into services that have no MySQL, and 3.1.0 no longer does. With an older version you get a peer warning, or an error if your package manager is strict. Coming from 3.0.0, look at two things: some error texts of `deserialize()` changed, and the type `AllowedFields` has one more form. See the [changelog](https://github.com/cleverJS/condition-builder/blob/main/CHANGELOG.md) of that package. From 1.x or 2.x, follow [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) first.
+- **`new Paginator()` refuses a page that cannot exist.** It throws a `RangeError` with the code `ERR_PAGE_OUT_OF_RANGE` when the page size or the first row of the page is not a whole number up to 2^53 - 1. Before, the result depended on the library:
+
+  | Options | `KnexRepository` | `MikroRepository` |
+  |---|---|---|
+  | `page: 1e18, perPage: 1000` | gave rows from the second row on, without an error | an error of the database |
+  | `perPage: NaN` | read the whole table | an error of the database |
+  | `page: NaN` | gave the first page | gave the first page |
+
+  Look for places that pass the numbers of a request to `Paginator` unchecked, and check them first. Otherwise the client still gets a 500. See [Check the numbers of a request first](docs/utilities.md#check-the-numbers-of-a-request-first).
+
+### Added
+
+- **`updateOne()` and `updateById()` give their error a code when the row is not there:** `ERR_UPDATE_NOT_FOUND`. So a service can answer 404 without comparing the message, which has not changed. See [Update one row](docs/repositories.md#update-one-row).
+- **`isLockTimeout(error)`** tells that a wait for a lock took too long, so that a service can answer "somebody else is changing this, try again". It also recognizes a named lock that was not granted in time. See [Database errors](docs/database-errors.md).
+
+### Documentation
+
+- **[Limit the wait for a row](docs/transactions.md#limit-the-wait-for-a-row)** is new. `waitMs` of `scope.lock()` limits only the wait for that lock, and a write after it can wait without an end on PostgreSQL. One setting of the connection limits every wait.
+- **[Keep unused packages out](docs/installation.md#keep-unused-packages-out)** is new. pnpm installs `knex`, `tedious` and other drivers that your service does not use, because GitHub Packages does not say that they are optional. A few lines in `pnpm-workspace.yaml` stop that.
+
 ## [4.4.0] - 2027-01-01
 
 This version accepts only `@cleverjs/condition-builder` 3.x. The code of the toolkit has not changed.
@@ -90,7 +117,7 @@ Read "Every service", then only the groups of your library and your database. If
 
 **PostgreSQL, with MikroORM or Knex**
 
-- **PostgreSQL 17 is the lowest supported version.** Below 16, `bulkInsert()` with `COPY` fails with a syntax error of the server.
+- **PostgreSQL 17 is the lowest supported version.** Nothing is tested on an older one, and `bulkInsert()` with `COPY` can fail there with a syntax error of the server.
 - **A `stream()` outside a transaction now opens one for the time of the read.** Check `idle_in_transaction_session_timeout` on your server. If it is set, the server ends a stream whose reader rests longer than that.
 
 **MikroORM, on every database**
@@ -280,7 +307,8 @@ Streams and the rest:
 
 For versions before 4.0.0, see the [git tags](https://github.com/cleverJS/toolkit/tags) and `git log`.
 
-[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.4.0...HEAD
+[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.5.0...HEAD
+[4.5.0]: https://github.com/cleverJS/toolkit/compare/4.4.0...4.5.0
 [4.4.0]: https://github.com/cleverJS/toolkit/compare/4.3.0...4.4.0
 [4.3.0]: https://github.com/cleverJS/toolkit/compare/4.2.0...4.3.0
 [4.2.0]: https://github.com/cleverJS/toolkit/compare/4.1.0...4.2.0

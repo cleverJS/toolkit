@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isDeadlock, isForeignKeyViolation, isUniqueViolation, LockNotGrantedError, TransactionRolledBackError } from '../../src'
+import { isDeadlock, isForeignKeyViolation, isLockTimeout, isUniqueViolation, LockNotGrantedError, TransactionRolledBackError } from '../../src'
 
 function driverError(fields: Record<string, unknown>, message = 'failed'): Error {
   return Object.assign(new Error(message), fields)
@@ -9,32 +9,43 @@ function driverError(fields: Record<string, unknown>, message = 'failed'): Error
 const unique = driverError({ code: '23505', constraint: 'ux_items' })
 const foreignKey = driverError({ code: '23503', constraint: 'fk_items' })
 const deadlock = driverError({ code: '40P01' })
+const lockTimeout = driverError({ code: '55P03' })
 
-function answers(error: unknown): { unique: boolean; foreignKey: boolean; deadlock: boolean } {
-  return { unique: isUniqueViolation(error), foreignKey: isForeignKeyViolation(error), deadlock: isDeadlock(error) }
+function answers(error: unknown): { unique: boolean; foreignKey: boolean; deadlock: boolean; lockTimeout: boolean } {
+  return {
+    unique: isUniqueViolation(error),
+    foreignKey: isForeignKeyViolation(error),
+    deadlock: isDeadlock(error),
+    lockTimeout: isLockTimeout(error),
+  }
 }
 
-const NONE = { unique: false, foreignKey: false, deadlock: false }
+const NONE = { unique: false, foreignKey: false, deadlock: false, lockTimeout: false }
 
-describe('isUniqueViolation, isForeignKeyViolation, isDeadlock', () => {
+describe('isUniqueViolation, isForeignKeyViolation, isDeadlock, isLockTimeout', () => {
   const wrappers: [string, (error: Error) => unknown][] = [
     ['TransactionRolledBackError', (error) => TransactionRolledBackError.commitRefused(error)],
-    ['LockNotGrantedError', (error) => new LockNotGrantedError('orders', 'timeout', error)],
     ['an array', (error) => [new Error('first'), error]],
     ['AggregateError', (error) => new AggregateError([new Error('first'), error])],
-    [
-      'all of them, nested',
-      (error) => TransactionRolledBackError.callRefused([new AggregateError([new LockNotGrantedError('orders', 'timeout', error)])]),
-    ],
+    ['all of them, nested', (error) => TransactionRolledBackError.callRefused([new AggregateError([[new Error('first'), error]])])],
   ]
 
   it.each(wrappers)('look through %s', (_name, wrap) => {
     expect(answers(wrap(unique))).toEqual({ ...NONE, unique: true })
     expect(answers(wrap(foreignKey))).toEqual({ ...NONE, foreignKey: true })
     expect(answers(wrap(deadlock))).toEqual({ ...NONE, deadlock: true })
+    expect(answers(wrap(lockTimeout))).toEqual({ ...NONE, lockTimeout: true })
   })
 
-  it.each([unique, foreignKey, deadlock])('do not look into the cause of any other error', (cause) => {
+  it('look through LockNotGrantedError, whose reason counts too', () => {
+    const wrapped = (error: Error): unknown => TransactionRolledBackError.callRefused([new LockNotGrantedError('orders', 'timeout', error)])
+
+    expect(answers(wrapped(unique))).toEqual({ ...NONE, unique: true, lockTimeout: true })
+    expect(answers(wrapped(foreignKey))).toEqual({ ...NONE, foreignKey: true, lockTimeout: true })
+    expect(answers(wrapped(deadlock))).toEqual({ ...NONE, deadlock: true, lockTimeout: true })
+  })
+
+  it.each([unique, foreignKey, deadlock, lockTimeout])('do not look into the cause of any other error', (cause) => {
     const business = new Error('This name is taken', { cause })
 
     expect(answers(business)).toEqual(NONE)
@@ -47,6 +58,14 @@ describe('isUniqueViolation, isForeignKeyViolation, isDeadlock', () => {
     expect(isDeadlock(refused)).toBe(true)
     expect(isDeadlock(TransactionRolledBackError.commitRefused(refused))).toBe(true)
     expect(isDeadlock(new LockNotGrantedError('orders', 'timeout'))).toBe(false)
+  })
+
+  it('a refused lock is a lock timeout only with the reason "timeout"', () => {
+    const refused = new LockNotGrantedError('orders', 'timeout')
+
+    expect(isLockTimeout(refused)).toBe(true)
+    expect(isLockTimeout(TransactionRolledBackError.commitRefused(refused))).toBe(true)
+    expect(isLockTimeout(new LockNotGrantedError('orders', 'deadlock'))).toBe(false)
   })
 
   it('an error that contains itself gets an answer', () => {

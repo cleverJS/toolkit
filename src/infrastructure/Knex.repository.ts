@@ -17,6 +17,7 @@ import { KnexTransactionLevel } from './scope/KnexTransactionLevel'
 import { knexRows } from './stream/knexRows'
 import { IRowStreamOptions, libraryRows } from './stream/RowStream'
 import { IFindAll, IFindAllWithSelect } from './types'
+import { updateNotFound } from './updateNotFound'
 
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/
 
@@ -153,7 +154,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     const items = await this.#send(qb)
 
     if (!items.length) {
-      throw new Error('Entity to update not found')
+      throw updateNotFound()
     }
 
     if (items.length > 1) {
@@ -180,7 +181,7 @@ export class KnexRepository<DBEntity, DomainEntity, TPrimaryKey extends keyof Do
     // because the SELECT takes no lock on the row.
     const rows = await this.#sendAfterWrite(this.knex(this.config.table).select('*').where(primaryCondition))
     if (!rows.length) {
-      throw new Error('Entity to update was deleted concurrently')
+      throw updateNotFound('Entity to update was deleted concurrently')
     }
 
     return this.mapper.toDomain(rows[0] as DBEntity)

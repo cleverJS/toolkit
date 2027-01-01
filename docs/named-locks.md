@@ -62,6 +62,8 @@ Prefer an id to an e-mail address in the name. The name is not in the SQL text, 
 
 **`waitMs`** says how long to wait for a busy lock, in milliseconds. It is required, because only the service knows how long its caller can wait. `0` means do not wait. A waiting request keeps its transaction and its connection of the pool.
 
+`waitMs` limits only the wait for this lock. When you have the lock, a write can still wait for a row that another transaction has changed. On PostgreSQL that wait has no end by default: see [Limit the wait for a row](transactions.md#limit-the-wait-for-a-row).
+
 Keep `waitMs` shorter than the time limit of a query. Otherwise the wait ends with an error of the driver or the database, and not with `LockNotGrantedError`:
 
 - **SQL Server:** the request timeout of the driver, by default 15 seconds with Knex and 60 seconds with MikroORM.
@@ -73,7 +75,7 @@ Keep `waitMs` shorter than the time limit of a query. Otherwise the wait ends wi
 
 `lock()` then throws `LockNotGrantedError`. The field `lockName` has the name, and `reason` says why:
 
-- **`'timeout'`:** another transaction still held the lock after `waitMs`.
+- **`'timeout'`:** another transaction still held the lock after `waitMs`. [`isLockTimeout()`](database-errors.md) recognises it, and also a wait for a row that took too long. So one check can give both the same answer.
 - **`'deadlock'`:** waiting would have been a deadlock. Only SQL Server gives this reason. PostgreSQL raises its usual deadlock error, `40P01`. `isDeadlock()` recognises both, so you can [run the transaction again](transactions.md#retry-a-deadlock).
 
 Other database errors arrive unchanged.

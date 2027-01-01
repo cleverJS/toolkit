@@ -80,7 +80,10 @@ describe('KnexRepository (unit, scripted DB responses)', () => {
       const repository = createRepository(knex)
       const condition = ConditionBuilder.create({ id: 1 }).build()
 
-      await expect(repository.updateOne(condition, { txt: 'new' })).rejects.toThrow('Entity to update was deleted concurrently')
+      await expect(repository.updateOne(condition, { txt: 'new' })).rejects.toMatchObject({
+        message: 'Entity to update was deleted concurrently',
+        code: 'ERR_UPDATE_NOT_FOUND',
+      })
     })
 
     it('should still throw "not found" when the SELECT finds nothing', async () => {

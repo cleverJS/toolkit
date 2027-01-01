@@ -73,7 +73,7 @@ interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity 
 - **`MikroRepository.stream` applies no MikroORM filters,** also not those that are on by default (soft delete, tenant), and no condition of a single-table inheritance. `findAll` applies them. Put such a filter into `condition`.
 - `select`, `sort` and `condition` take domain names. `MikroRepository.stream` takes property and column names too (4.1; before, only column names); a name that is both means the property. Its rows have domain names, a relation as its key, and values as the driver gives them (PostgreSQL: a time as text).
 - `findById` / `updateById` / `deleteById`: sugar over `findOne`/`updateOne`/`delete` with an equality condition on `repository.primary`. Scalar for a single-column key; `{ name: value }` for composite keys, with the names in `repository.primary`: column names with Knex, property names of the entity with MikroORM, never domain names. Throw on: no primary key configured, nullish id, scalar for composite key, missing/extra/null keys in the object payload — misuse never widens the filter. Helper `buildPrimaryKeyCondition(primary, id)` is exported for custom implementations.
-- `updateOne`: throws if zero or more than one entity matches the condition, and (KnexRepository) if the row is deleted between its SELECT and UPDATE. A transaction at the default isolation level does not prevent that. `MikroRepository` does not notice such a delete: it returns the object as if saved. It also sends only the fields that differ from the row it read, so a concurrent change can stay. When the update must depend on the current value, use `update(condition, data)` and check the returned number.
+- `updateOne`: throws if zero or more than one entity matches the condition, and (KnexRepository) if the row is deleted between its SELECT and UPDATE. A transaction at the default isolation level does not prevent that. No row, or a row deleted meanwhile: `code` is `ERR_UPDATE_NOT_FOUND` (4.5), for a 404; the other errors of `updateOne` have no code. `MikroRepository` does not notice such a delete: it returns the object as if saved. It also sends only the fields that differ from the row it read, so a concurrent change can stay. When the update must depend on the current value, use `update(condition, data)` and check the returned number.
 - `KnexRepository.insert` / `updateOne` use `INSERT/UPDATE ... RETURNING` on PostgreSQL/MSSQL. On dialects without RETURNING (e.g. MySQL) they re-fetch the row with one extra SELECT (by payload PK values, else by `insertId` — trusted only on mysql/mysql2, single-column PK, positive integer). If the row cannot be identified, they throw — configure `primary`.
 - SQL Server: on a table with an insert trigger, `insert` / `insertMany` fail with error 334 (`updateOne` / `updateById` of `KnexRepository` with an update trigger); for `MikroRepository`, set `hasTriggers: true` on the entity.
 
@@ -265,6 +265,7 @@ Rules for code inside `scope.transaction()` (details and examples: `docs/transac
 - `bulkInsert()` destroys the stream it was given when it fails; build that stream with `pipeline()`, not `.pipe()`. On SQL Server pass `KnexRepository.stream()`, not a raw `knex(...).stream()`: after a raw one is destroyed, the next query can hang. In a transaction it cannot take a stream of that same transaction (`ERR_STREAM_OPEN`): read the rows into an array first, or use `INSERT … SELECT`. While it runs in a transaction (both repositories, every database), every other call of that transaction is refused with code `ERR_BULK_INSERT_OPEN` (4.1), a lookup by its own source included: read lookups into a `Map` before the insert. Not refused, both wait for each other until the idle limit: raw `scope.getConnection()` queries in the source, a transform already flowing before the call, a source of an outer or nested transaction. So make the source inside the call and let it query nothing. To copy many rows, open `scope.stream(query)` BEFORE `scope.transaction()` (a connection of its own, pool of two or more, does not see uncommitted changes), pass it through `pipeline(rows, transform, cb)` to `bulkInsert()` inside, and call `rows.destroy()` in `finally`. The toolkit never takes a second connection by itself. When the source gives no row for `idleMs` (`bulkInsert(rows, { idleMs })` of both repositories, not in `IRepository`; default 5 minutes, the first row included), the insert fails with `ERR_STREAM_IDLE`; let it leave the callback, because a caught one rolls the transaction back only when rows had been sent. Knex on SQL Server: the driver's request timeout (15 s by default) counts the whole load and comes first with `ETIMEOUT`; for a slow source also pass `new MssqlBulkInsertStrategy({ timeout: 0 })`. Outside a transaction, `bulkInsert(repo.stream())` needs two pool connections.
 - Retry deadlocks and serialization failures by running the outermost transaction again when `isDeadlock(error)` is true; build the written data again on each attempt.
 - Do HTTP calls, e-mails and queue messages after the transaction resolved.
+- Limit the wait for a row: PostgreSQL waits for ever by default, also after a granted `scope.lock()`. Set `lock_timeout` (ms) where the service connects: Knex `connection: { options: '-c lock_timeout=5000' }`, MikroORM `driverOptions: { lock_timeout: 5000 }`. It counts for each wait, not for the transaction, and also for MikroORM migrations. PgBouncer refuses it as a startup parameter: use `alter role ... set lock_timeout` there. `lock()` keeps its own `waitMs`; `set local lock_timeout = 0` as first query lifts it for one transaction. Recognize the error with `isLockTimeout(error)` (4.5) outside the transaction. SQL Server has no such setting, and `set lock_timeout` sent as a query lasts only for that query: the driver's request timeout is the limit. There is no option of `scope.transaction()` for it, on purpose (`docs/adr/0008-lock-waits-are-limited-by-the-connection.md`).
 - SQL Server: keep XACT_ABORT OFF; set session options through the driver options (`driverOptions`), never with a `SET` query.
 
 **Named lock (4.1).** Both scopes implement `ITransactionLock`, on PostgreSQL and SQL Server only (other databases: throws). Use it for "read, decide, write" that a unique index cannot protect.
@@ -281,7 +282,7 @@ await scope.transaction(async () => {
 ```
 
 - Held until the outermost transaction ends, or until the nested transaction that took it rolls back. No `unlock()`. Outside `scope.transaction()` it throws.
-- `waitMs`: integer, 0 = do not wait. `mode`: default `'exclusive'`. `name`: 1 to 255 characters, compared exactly (SQL Server ignores spaces at the end). Do not go from shared to exclusive on one lock in a transaction (deadlock).
+- `waitMs`: integer, 0 = do not wait; limits only the wait for this lock, not the writes after it. `mode`: default `'exclusive'`. `name`: 1 to 255 characters, compared exactly (SQL Server ignores spaces at the end). Do not go from shared to exclusive on one lock in a transaction (deadlock).
 - Not granted → `LockNotGrantedError` (`lockName`, `reason: 'timeout' | 'deadlock'`; `'deadlock'` only on SQL Server, PostgreSQL raises `40P01`). Other database errors arrive unchanged.
 - Any error of `lock()` makes the transaction rollback-only, except a refusal with `ERR_STREAM_OPEN` / `ERR_BULK_INSERT_OPEN`: caught, the transaction commits without the lock. To retry or go on without the lock: `await scope.transaction(() => scope.lock(...))` nested, catch outside it; the lock survives the nested commit.
 - PostgreSQL: throws in `repeatable read` and `serializable` (reads after the wait would be stale). SQL Server: all levels. Keep `waitMs` below the driver's request timeout (SQL Server) and `statement_timeout` (PostgreSQL).
@@ -294,9 +295,11 @@ await scope.transaction(async () => {
 isUniqueViolation(error: unknown, constraint?: string): boolean      // 23505 | 2601, 2627
 isForeignKeyViolation(error: unknown, constraint?: string): boolean  // 23503, 23001 | 547 that is not a CHECK
 isDeadlock(error: unknown): boolean                                  // 40P01, 40001 | 1205, LockNotGrantedError 'deadlock'
+isLockTimeout(error: unknown): boolean                               // (4.5) 55P03 | 1222, LockNotGrantedError 'timeout'; not ETIMEOUT of tedious
 ```
 
 - They look inside `TransactionRolledBackError`, `LockNotGrantedError`, arrays and `AggregateError`, not inside any other `cause`. Other databases and other values: `false`, never a throw. Rethrow on `false`.
+- They recognize `Error` objects only. In a test double reject with `Object.assign(new Error('duplicate'), { code: '23505' })`; a plain object `{ code: '23505' }` gives `false`.
 
 **Complex reads** (joins, grouping, window functions): a class that takes `MikroConnectionScope` and builds the query on `(scope.getConnection() as unknown as EntityManager).getKysely<IDatabase>()` in each call, so it runs in the open transaction. `EntityManager` comes from the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`), because the one of `@mikro-orm/core` has no `getKysely()`. `KnexConnectionScope.getConnection()` needs no cast. Apply a `Condition` with `registry.getSerializer<KyselyConditionApplier>(AdapterType.KYSELY).serialize(condition)(query)`. Example: `docs/complex-reads.md`.
 
@@ -519,7 +522,8 @@ Built-in strategies (all exported):
 ```ts
 class Paginator {
   constructor(options?: { page?: number; perPage?: number; skipTotal?: boolean })
-  // page defaults to 1 (1-indexed), perPage defaults to 10
+  // page defaults to 1 (1-indexed), perPage defaults to 10; values below 1 become 1
+  // throws RangeError, code 'ERR_PAGE_OUT_OF_RANGE', when perPage or the offset is no safe integer: NaN, 1e18, fractions (4.5)
 
   getPage(): number
   getPerPage(): number
@@ -531,6 +535,8 @@ class Paginator {
   getPageCount(): number       // ceil(total / perPage)
 }
 ```
+
+Check `page` and `perPage` of a request before the constructor and answer 400 yourself: uncaught, its error becomes a 500, and it sets no upper limit for `perPage`.
 
 ---
 
@@ -707,7 +713,9 @@ await scope.transaction(async () => {
 
 ## Peer dependencies
 
-All optional except `@cleverjs/condition-builder`. PostgreSQL 17 and later is supported, tested on 18.
+All optional except `@cleverjs/condition-builder`. Supported: PostgreSQL 17 and later, tested on 18; SQL Server 2019 and later, tested on 2019.
+
+pnpm installs the optional ones too, because GitHub Packages leaves `peerDependenciesMeta` out of its answer. Keep out what the service does not use with `overrides` in `pnpm-workspace.yaml`, such as `"@cleverjs/toolkit>tedious": "-"`, also for `@cleverjs/condition-builder>` (`knex`, or `@mikro-orm/core` and `kysely`). The list for each library and database: `docs/installation.md`, "Keep unused packages out". Never list a package the service uses. `packageExtensions` does not remove what the lockfile already has. A Dockerfile must copy `pnpm-workspace.yaml` too, or the frozen install fails with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`.
 
 **Load-time vs. call-time.** The root, `/knex` and `/mikro` need `@cleverjs/condition-builder` to be imported, and `/mikro` also `@mikro-orm/core` and `kysely`. `/objects` and `/streams` need nothing. Driver peers (`tedious`, `pg`, `pg-copy-streams`) are resolved on first use inside the strategy that needs them — so importing `/knex` or `/mikro` never forces a driver you do not use, and a Postgres-only service needs no MSSQL driver. Hitting a driver-backed path without its peer throws `"<feature> requires the optional peer dependency '<pkg>', which is not installed. Install it: pnpm add <pkg>"`.
 
@@ -715,7 +723,7 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 
 | Dependency | Required for |
 |---|---|
-| `@cleverjs/condition-builder` (`^3.0.0`; the older versions have security faults) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
+| `@cleverjs/condition-builder` (`^3.1.0`; 1.x and 2.x have security faults, 3.0 brings `mysql2` along) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
 | `@mikro-orm/core` (`^7.2.17`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (`>=0.29.9 <0.30.0`) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |

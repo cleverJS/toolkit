@@ -54,10 +54,12 @@ The page and its size cannot be changed after the constructor. Only the total ca
 
 ### Check the numbers of a request first
 
-The constructor raises a `page` or `perPage` below 1 to 1. It checks nothing else:
+The constructor raises a `page` or `perPage` below 1 to 1. It refuses a page that cannot exist, such as `page: 1e18` or `perPage: NaN`: the page size and the number of the first row must be whole numbers up to 2^53 - 1. The error is a `RangeError` with the code `ERR_PAGE_OUT_OF_RANGE`.
 
-- **There is no upper limit.** A request with `perPage=1000000` reads a million rows.
-- **`NaN` stays `NaN`.** With such a `perPage`, `KnexRepository` sends the query without a limit and reads the whole table.
+This keeps a wrong query from the database, but it does not replace a check of the request:
+
+- **The error is not an answer for the client.** A service that does not catch it usually answers 500, although the request was wrong.
+- **There is no limit for the page size.** A request with `perPage=1000000` reads a million rows.
 
 So check values that come from outside before you pass them on:
 

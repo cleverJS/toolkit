@@ -1,6 +1,6 @@
 # Database errors
 
-A service often has to turn "this name already exists" into a clear answer to the user, or repeat its work after a deadlock. The error itself is hard to recognize: PostgreSQL and SQL Server report it in different fields, and MikroORM, Knex and Kysely wrap it differently. Three functions of the toolkit hide the difference.
+A service often has to turn "this name already exists" into a clear answer to the user, or repeat its work after a deadlock. The error itself is hard to recognize: PostgreSQL and SQL Server report it in different fields, and MikroORM, Knex and Kysely wrap it differently. Four functions of the toolkit hide the difference.
 
 ```typescript
 import { isUniqueViolation } from '@cleverjs/toolkit'
@@ -19,7 +19,7 @@ async function createTeam(name: string): Promise<Team> {
 
 `NameTakenError` is an error class of the service. **Always rethrow what you do not recognize,** as the last line does. Otherwise another failure, such as a lost connection, looks like success.
 
-## The three functions
+## The four functions
 
 Each function takes any value and returns `true` or `false`. It never throws.
 
@@ -28,10 +28,13 @@ Each function takes any value and returns `true` or `false`. It never throws.
 | `isUniqueViolation(error, constraint?)` | a value that must be unique is already there, primary keys included | `23505` | `2601`, `2627` |
 | `isForeignKeyViolation(error, constraint?)` | a row refers to a row that does not exist, or a deleted row is still in use | `23503`, `23001` | `547`, but not for a `CHECK` constraint |
 | `isDeadlock(error)` | the database ended the transaction so that another one could go on | `40P01`, `40001` | `1205` |
+| `isLockTimeout(error)` | another transaction holds a lock, and the wait for it took too long or was not allowed | `55P03` | `1222` |
 
 - **`isDeadlock()` also covers a serialization failure,** the code `40001`. PostgreSQL reports it when two transactions with a strict isolation level collide. The remedy is the same: [run the whole transaction again](transactions.md#retry-a-deadlock).
-- **A refused [named lock](named-locks.md)** counts as a deadlock when its `LockNotGrantedError` has the `reason` `'deadlock'`, but not when it has `'timeout'`.
-- **Other errors give `false` in all three,** for example a refused `CHECK` constraint.
+- **A refused [named lock](named-locks.md)** counts too. When its `LockNotGrantedError` has the `reason` `'deadlock'`, `isDeadlock()` is true. When it has `'timeout'`, `isLockTimeout()` is true.
+- **`isLockTimeout()` needs a limit for the wait.** Without one, PostgreSQL waits for ever and reports nothing: see [Limit the wait for a row](transactions.md#limit-the-wait-for-a-row). It does not recognize the request timeout of the SQL Server driver, because that error does not say what the query waited for.
+- **Other errors give `false` in all four,** for example a refused `CHECK` constraint.
+- **Only `Error` objects are recognized.** This matters in a test that imitates the database. Reject with `Object.assign(new Error('duplicate'), { code: '23505' })`. A plain object `{ code: '23505' }` gives `false`.
 
 > [!IMPORTANT]
 > The functions know only PostgreSQL and SQL Server. On MySQL, SQLite and any other database they always return `false`, also for a real duplicate.

@@ -59,6 +59,7 @@ src/
 │   ├── Mikro.repository.ts          the repository on MikroORM
 │   ├── primary-key.ts               conditions for findById() and the like
 │   ├── database-errors.ts           isUniqueViolation() and the like
+│   ├── updateNotFound.ts            the error of updateOne() when the row is not there
 │   ├── mapper/                      the built-in mappers
 │   ├── scope/                       transactions, rollback-only, named locks
 │   ├── stream/                      the reader behind repository.stream() and scope.stream()

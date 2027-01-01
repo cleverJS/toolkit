@@ -37,6 +37,7 @@ import { MikroTransactionLevel } from './scope/MikroTransactionLevel'
 import { kyselyRows } from './stream/kyselyRows'
 import { IRowStreamOptions, libraryRows } from './stream/RowStream'
 import { IFindAll, IFindAllWithSelect } from './types'
+import { updateNotFound } from './updateNotFound'
 
 const SAFE_IDENTIFIER_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/
 
@@ -165,7 +166,7 @@ export class MikroRepository<DBEntity extends BaseEntity, DomainEntity, TPrimary
       const items = await repository.findAll(readToWrite as any)
 
       if (!items.length) {
-        throw new Error('Entity to update not found')
+        throw updateNotFound()
       }
 
       if (items.length > 1) {

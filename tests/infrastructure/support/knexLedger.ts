@@ -75,9 +75,14 @@ export function connectionConfig(
   }
 }
 
-export function connectKnexLedger(database: TDatabase, mssqlOptions: Record<string, unknown> = {}, poolSize = 4): IKnexLedger {
+export function connectKnexLedger(
+  database: TDatabase,
+  mssqlOptions: Record<string, unknown> = {},
+  poolSize = 4,
+  postgresOptions: Record<string, unknown> = {}
+): IKnexLedger {
   const sent: IStatement[] = []
-  const db = knex(connectionConfig(database, mssqlOptions, poolSize))
+  const db = knex(connectionConfig(database, mssqlOptions, poolSize, postgresOptions))
   db.on('query', (query: { sql: string; bindings?: unknown[] }) => sent.push({ sql: query.sql, bindings: query.bindings ?? [] }))
 
   const conditionRegistry = new ConditionAdapterRegistry()
