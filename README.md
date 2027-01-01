@@ -78,7 +78,7 @@ The condition builder is what makes `IRepository` truly ORM-independent: your se
 
 > **Note:** When a mapper with field mapping is used (e.g. `FieldMapper`, `MikroFieldMapper`), condition field names, sort keys, and select fields accept **domain field names** (e.g. `isActive` instead of `is_active`). The repository automatically translates them to DB column names using the mapper's `getFieldMapping()`. Fields not in the mapping pass through unchanged.
 
-> **Versions:** the toolkit accepts `@cleverjs/condition-builder` 1.1 or later, 2.x and 3.x. Take 3.x, because it closes security faults of the older versions. It needs changes in the service: follow [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) of that package. Each adapter needs the name of the database, as in `new KnexConditionAdapter({ dialect: 'postgres' })`, and MikroORM must be 7.2.17 or later and Kysely 0.29.7 or later. With 1.x and 2.x, leave `{ dialect: ... }` out.
+> **Versions:** the toolkit accepts only `@cleverjs/condition-builder` 3.x, because the older versions have security faults. A service that still has 1.x or 2.x must change its code: follow [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) of that package. Each adapter needs the name of the database, as in `new KnexConditionAdapter({ dialect: 'postgres' })`, and MikroORM must be 7.2.17 or later and Kysely 0.29.7 or later.
 
 ## Architecture
 

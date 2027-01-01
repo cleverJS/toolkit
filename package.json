@@ -84,7 +84,7 @@
   "license": "MIT",
   "type": "commonjs",
   "peerDependencies": {
-    "@cleverjs/condition-builder": "^1.1.0 || ^2.0.0 || ^3.0.0",
+    "@cleverjs/condition-builder": "^3.0.0",
     "@mikro-orm/core": "^7.0.0",
     "knex": "^3.0.0",
     "kysely": ">=0.27.0",
