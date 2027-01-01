@@ -118,7 +118,7 @@ You need Node.js 22.17 or later. The package is in GitHub Packages, which asks f
 | [Repositories](docs/repositories.md) | Creating a repository, mappers, conditions, hooks, lists with pages |
 | [Transactions](docs/transactions.md) | What a transaction guarantees, the rules inside it, retries |
 | [Named locks](docs/named-locks.md) | Letting only one request at a time do a piece of work |
-| [Database errors](docs/database-errors.md) | Recognising a unique violation, a foreign key violation, a deadlock |
+| [Database errors](docs/database-errors.md) | Recognising a unique violation, a foreign key violation, a deadlock, a lock timeout |
 | [Complex reads](docs/complex-reads.md) | Joins, grouping and other queries of your own |
 | [Streams](docs/streams.md) | Reading large results row by row, reports |
 | [Bulk insert](docs/bulk-insert.md) | Writing many rows, what they must look like, what happens when it fails |

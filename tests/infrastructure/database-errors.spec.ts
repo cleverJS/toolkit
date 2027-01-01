@@ -2,12 +2,12 @@ import knex, { Knex } from 'knex'
 import { type Kysely, sql } from 'kysely'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { isDeadlock, isForeignKeyViolation, isUniqueViolation, LockNotGrantedError, TransactionRolledBackError } from '../../src'
+import { isDeadlock, isForeignKeyViolation, isLockTimeout, isUniqueViolation, LockNotGrantedError, TransactionRolledBackError } from '../../src'
 
 import { caught, isSqlServerConfigured, itemsStream, rejectionOf, where } from './support/calls'
 import { closeKnexLedger, connectKnexLedger, IKnexItem, IKnexLedger, openKnexLedger, seedKnexLedger, TDatabase } from './support/knexLedger'
 import { closeLedger, IItem, ILedger, openLedger, seedLedger } from './support/ledger'
-import { meetingOf } from './support/lockLedger'
+import { holdLock, meetingOf, openTransaction } from './support/lockLedger'
 
 interface IDoor {
   prefix: 'kro' | 'ro'
@@ -118,11 +118,16 @@ const databases: TDatabase[] = isSqlServerConfigured() ? ['postgresql', 'mssql']
 
 const FOREIGN_KEY_WITH_CHECK = 'fk CHECK items'
 
-function answers(error: unknown): { unique: boolean; foreignKey: boolean; deadlock: boolean } {
-  return { unique: isUniqueViolation(error), foreignKey: isForeignKeyViolation(error), deadlock: isDeadlock(error) }
+function answers(error: unknown): { unique: boolean; foreignKey: boolean; deadlock: boolean; lockTimeout: boolean } {
+  return {
+    unique: isUniqueViolation(error),
+    foreignKey: isForeignKeyViolation(error),
+    deadlock: isDeadlock(error),
+    lockTimeout: isLockTimeout(error),
+  }
 }
 
-const NONE = { unique: false, foreignKey: false, deadlock: false }
+const NONE = { unique: false, foreignKey: false, deadlock: false, lockTimeout: false }
 
 describe.each(databases)('real errors of %s', (database) => {
   describe.each(doors)('through %s', (engine, open) => {
@@ -188,7 +193,33 @@ describe.each(databases)('real errors of %s', (database) => {
       expect(isForeignKeyViolation(error, 'parent_id')).toBe(false)
     })
 
-    it('a refused CHECK is none of the three', async () => {
+    it('a row that is locked by another transaction gives a lock timeout to a query that does not wait', async () => {
+      const table = `${door.prefix}_items`
+      const held = await openTransaction(door, () => door.updateQty('dup'))
+
+      const query = database === 'mssql' ? `select * from ${table} with (updlock, nowait)` : `select * from ${table} for update nowait`
+      const error = await rejectionOf(door.execute(query))
+      await held.commit()
+
+      expect(answers(error)).toEqual({ ...NONE, lockTimeout: true })
+    })
+
+    it('a named lock that is not granted in time is a lock timeout', async () => {
+      const held = await holdLock(door, 'err-orders')
+
+      const errors = [
+        await rejectionOf(door.scope.transaction(() => door.scope.lock('err-orders', { waitMs: 0 }))),
+        await rejectionOf(door.scope.transaction(() => caught(door.scope.lock('err-orders', { waitMs: 100 })))),
+      ]
+      await held.commit()
+
+      expect(errors.map(answers)).toEqual([
+        { ...NONE, lockTimeout: true },
+        { ...NONE, lockTimeout: true },
+      ])
+    })
+
+    it('a refused CHECK is none of the four', async () => {
       const error = await rejectionOf(door.checkViolation())
 
       expect(error.message).toContain('ck_qty')

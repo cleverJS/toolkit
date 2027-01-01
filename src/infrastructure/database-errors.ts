@@ -26,6 +26,10 @@ export function isDeadlock(error: unknown): boolean {
   )
 }
 
+export function isLockTimeout(error: unknown): boolean {
+  return anyDriverError(error, (e) => hasCode(e, '55P03') || hasNumber(e, 1222) || (e instanceof LockNotGrantedError && e.reason === 'timeout'))
+}
+
 function anyDriverError(error: unknown, matches: (error: IDriverError) => boolean): boolean {
   try {
     return errorsIn(error).some(matches)

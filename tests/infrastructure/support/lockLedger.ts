@@ -93,7 +93,7 @@ export async function connectImpatientLockLedger(engine: TEngine, requestTimeout
     : overMikro(await connectLedger('mssql', { options: { requestTimeout } }))
 }
 
-export async function openTransaction(ledger: ILockLedger, work: () => Promise<unknown>): Promise<IOpenTransaction> {
+export async function openTransaction(ledger: Pick<ILockLedger, 'scope'>, work: () => Promise<unknown>): Promise<IOpenTransaction> {
   const undone = new Error('undone')
   let commit = (): void => {}
   let rollback = (): void => {}
@@ -127,7 +127,7 @@ export async function openTransaction(ledger: ILockLedger, work: () => Promise<u
   }
 }
 
-export function holdLock(ledger: ILockLedger, name: string, mode?: TLockMode): Promise<IOpenTransaction> {
+export function holdLock(ledger: Pick<ILockLedger, 'scope'>, name: string, mode?: TLockMode): Promise<IOpenTransaction> {
   return openTransaction(ledger, () => ledger.scope.lock(name, { waitMs: 0, mode }))
 }
 

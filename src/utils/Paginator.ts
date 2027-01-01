@@ -4,6 +4,11 @@ export interface IPaginatorOptions {
   skipTotal?: boolean
 }
 
+function outOfRange(page: number, perPage: number): RangeError {
+  const message = `There is no page ${page} with ${perPage} rows on a page: the page size and the first row must be whole numbers up to 2^53 - 1`
+  return Object.assign(new RangeError(message), { code: 'ERR_PAGE_OUT_OF_RANGE' })
+}
+
 export class Paginator {
   private readonly page: number
   private readonly perPage: number
@@ -14,6 +19,9 @@ export class Paginator {
     this.page = Math.max(1, options.page ?? 1)
     this.perPage = Math.max(1, options.perPage ?? 10)
     this.skipTotal = options.skipTotal ?? false
+    if (!Number.isSafeInteger(this.getLimit()) || !Number.isSafeInteger(this.getOffset())) {
+      throw outOfRange(this.page, this.perPage)
+    }
   }
 
   public getPage(): number {

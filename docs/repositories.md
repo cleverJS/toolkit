@@ -261,14 +261,29 @@ await products.insertMany(items, { batchSize: 200 })
 
 `updateOne()` and `updateById()` first read the row, and then write it by its primary key. They throw in these cases, and nothing is changed:
 
-| Message | Cause |
-|---|---|
-| `Entity to update not found` | no row matches |
-| `Multiple entities found for update` | more than one row matches |
-| `Primary key is required for updateOne` | the `KnexRepository` has no `primary` |
-| `Entity to update was deleted concurrently` | `KnexRepository`: somebody deleted the row between the read and the write |
+| Message | `code` | Cause |
+|---|---|---|
+| `Entity to update not found` | `ERR_UPDATE_NOT_FOUND` | no row matches |
+| `Entity to update was deleted concurrently` | `ERR_UPDATE_NOT_FOUND` | `KnexRepository`: somebody deleted the row between the read and the write |
+| `Multiple entities found for update` | none | more than one row matches |
+| `Primary key is required for updateOne` | none | the `KnexRepository` has no `primary` |
 
-Treat the last one like "not found". A transaction with the default isolation level does not prevent it, because the read does not lock the row.
+The first two mean the same for the caller: the row is not there. So they have the same code, and a service can turn it into its own "not found":
+
+```typescript
+async function renameTeam(id: number, name: string): Promise<Team> {
+  try {
+    return await teams.updateById(id, { name })
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 'ERR_UPDATE_NOT_FOUND') {
+      throw new TeamNotFoundError(id) // an error class of the service
+    }
+    throw error
+  }
+}
+```
+
+A transaction with the default isolation level does not prevent the delete in between, because the read does not lock the row.
 
 > [!WARNING]
 > `MikroRepository` does not notice such a delete. `updateOne()` then returns the object as if it were saved. It also writes only the fields that differ from the row it has read. So a value that another request wrote in between can stay in the table, although the result shows yours.

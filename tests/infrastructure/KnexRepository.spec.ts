@@ -361,7 +361,10 @@ describe('KnexRepository', () => {
     it('should throw error when entity not found', async () => {
       const condition: Condition = ConditionBuilder.create({ email: 'qwe@no.tld' }).build()
 
-      await expect(repository.updateOne(condition, { name: 'Updated' })).rejects.toThrow('Entity to update not found')
+      await expect(repository.updateOne(condition, { name: 'Updated' })).rejects.toMatchObject({
+        message: 'Entity to update not found',
+        code: 'ERR_UPDATE_NOT_FOUND',
+      })
     })
 
     it('should throw error when multiple entities match', async () => {

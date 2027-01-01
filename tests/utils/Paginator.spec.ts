@@ -30,6 +30,25 @@ describe('Paginator', () => {
     })
   })
 
+  describe('a page that cannot exist', () => {
+    it.each([
+      ['a page so far that its offset is not exact', { page: 1e18, perPage: 1000 }],
+      ['the first offset that is not exact', { page: 2 ** 53 + 2, perPage: 1 }],
+      ['a page that is not a number', { page: NaN }],
+      ['a page size that is not a number', { perPage: NaN }],
+      ['an endless page size', { perPage: Infinity }],
+      ['a page size with a fraction', { perPage: 2.5 }],
+      ['a page that starts between two rows', { page: 1.25, perPage: 10 }],
+    ])('refuses %s', (_name, options) => {
+      expect(() => new Paginator(options)).toThrow(expect.objectContaining({ name: 'RangeError', code: 'ERR_PAGE_OUT_OF_RANGE' }))
+    })
+
+    it('accepts the largest exact offset and page size', () => {
+      expect(new Paginator({ page: 2 ** 53, perPage: 1 }).getOffset()).toBe(Number.MAX_SAFE_INTEGER)
+      expect(new Paginator({ perPage: Number.MAX_SAFE_INTEGER }).getLimit()).toBe(Number.MAX_SAFE_INTEGER)
+    })
+  })
+
   describe('getOffset / getLimit', () => {
     it('should return 0 offset for page 1', () => {
       const paginator = new Paginator({ perPage: 10 })
