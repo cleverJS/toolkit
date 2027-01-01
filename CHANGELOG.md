@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [4.4.0] - 2027-01-01
+
 This version accepts only `@cleverjs/condition-builder` 3.x. The code of the toolkit has not changed.
 
 ### Act or check before you upgrade
@@ -278,7 +280,8 @@ Streams and the rest:
 
 For versions before 4.0.0, see the [git tags](https://github.com/cleverJS/toolkit/tags) and `git log`.
 
-[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.3.0...HEAD
+[Unreleased]: https://github.com/cleverJS/toolkit/compare/4.4.0...HEAD
+[4.4.0]: https://github.com/cleverJS/toolkit/compare/4.3.0...4.4.0
 [4.3.0]: https://github.com/cleverJS/toolkit/compare/4.2.0...4.3.0
 [4.2.0]: https://github.com/cleverJS/toolkit/compare/4.1.0...4.2.0
 [4.1.0]: https://github.com/cleverJS/toolkit/compare/4.0.0...4.1.0
