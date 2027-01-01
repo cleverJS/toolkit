@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+This version accepts only `@cleverjs/condition-builder` 3.x. The code of the toolkit has not changed.
+
+### Act or check before you upgrade
+
+- **Raise `@cleverjs/condition-builder` to 3.0 in the same step, if your service still has 1.x or 2.x.** Before, the toolkit accepted them too. They let a client filter by columns that it should not reach. With an older version you now get a peer warning, or an error if your package manager is strict. A service does not compile against 3.0 without changes: follow [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) of that package. The entry for 4.3.0 names the two things to look for around the repositories.
+
+A service that already has 3.x has nothing to do.
+
 ## [4.3.0] - 2026-12-31
 
 This version works with `@cleverjs/condition-builder` 3.0. It also demands versions of MikroORM and `tedious` without known security faults.

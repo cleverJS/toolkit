@@ -104,12 +104,9 @@ pnpm add @cleverjs/toolkit @cleverjs/condition-builder
 
 ### The version of the condition builder
 
-Take `@cleverjs/condition-builder` 3.x, which the commands above install. The toolkit also accepts 1.1 or later and 2.x, so that a service can raise the two packages one after the other. But the older versions let a client filter by columns that it should not reach. [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) says why, and what to change in the service.
+The toolkit accepts only `@cleverjs/condition-builder` 3.x, which the commands above install. The older versions let a client filter by columns that it should not reach.
 
-The examples in these pages are written for 3.x. With an older version, two things differ:
-
-- **The adapters take no argument:** `new KnexConditionAdapter()` in place of `new KnexConditionAdapter({ dialect: 'postgres' })`.
-- **`null` in a call of the builder is accepted.** In 2.x it means `IS NULL`, and in 1.x it finds no row. In 3.x it throws.
+A service that still has 1.x or 2.x raises both packages in one step. It does not compile against 3.0 without changes: [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) says what to change.
 
 ### Check the result
 
@@ -216,7 +213,7 @@ The drivers for bulk inserts are loaded at the first `bulkInsert()`. When one is
 
 The package is CommonJS, and named imports from an ES module work in every entry. `import` and `require` load the same copy.
 
-Named imports from `@cleverjs/condition-builder` work there from its version 3.0 on. With an older one the code compiles, but the service fails when it starts: `Named export 'ConditionBuilder' not found`. Raise that package then. The default import, which the older versions need, still works in 3.0.
+Named imports from `@cleverjs/condition-builder` work there too. If the service fails when it starts with `Named export 'ConditionBuilder' not found`, it still has version 1.x or 2.x of that package: raise it. The default import, which those versions need, still works in 3.x.
 
 ## Keep one copy of the toolkit
 

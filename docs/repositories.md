@@ -73,7 +73,7 @@ If a value must be converted too, [write your own mapper](#write-your-own-mapper
 
 Beside the mapper, a repository needs a scope and a condition registry. The registry holds the adapters that turn a condition into a query of the library. **A new registry is empty, so register the adapter yourself.** Without it, the first call with a condition fails with `Serializer 'knex' not registered`.
 
-**Each adapter needs the name of the database,** `'postgres'` or `'mssql'`, because the two write some conditions in different ways. `KnexConditionAdapter` throws when the name does not fit the Knex client. The adapters for MikroORM and Kysely cannot notice a wrong name. The adapters of `@cleverjs/condition-builder` 1.x and 2.x take no name: see [The version of the condition builder](installation.md#the-version-of-the-condition-builder).
+**Each adapter needs the name of the database,** `'postgres'` or `'mssql'`, because the two write some conditions in different ways. `KnexConditionAdapter` throws when the name does not fit the Knex client. The adapters for MikroORM and Kysely cannot notice a wrong name.
 
 ### With Knex
 
