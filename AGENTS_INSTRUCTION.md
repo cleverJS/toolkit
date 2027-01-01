@@ -27,7 +27,7 @@ import { writeRow, peekAndReplayStream, readLines, inBatches, StreamLimit } from
 
 > Engine-bound symbols (`KnexRepository`, `MikroRepository`, `KnexConnectionScope`, `MikroConnectionScope`, all concrete bulk-insert strategies) are **not** exported from the root barrel `@cleverjs/toolkit` — import from `/knex` or `/mikro` subpath so peers stay optional.
 
-> CommonJS package. Named imports from ES modules work since 4.1 (`pnpm check:esm` guards it), and from `@cleverjs/condition-builder` since its 3.0. From its 2.x, use the default import in an ES module.
+> CommonJS package. Named imports from ES modules work since 4.1 (`pnpm check:esm` guards it), and from `@cleverjs/condition-builder` since its 3.0.
 
 ---
 
@@ -62,9 +62,9 @@ interface IRepository<DomainEntity = any, PrimaryKey extends keyof DomainEntity 
 
 **Constraints:**
 - `findAll` / `findPartial` / `stream`: when `paginator` is provided with `limit > 1`, `sort` is **required** (throws otherwise); `stream` needs it with any `paginator`.
-- `conditionRegistry` starts empty: register `KnexConditionAdapter` (`AdapterType.KNEX`), or `MikroOrmConditionAdapter` (`AdapterType.MIKROORM`) plus `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `stream()`. Without it, the first call with a condition throws `Serializer '...' not registered`. Each adapter takes `{ dialect: 'postgres' }` or `{ dialect: 'mssql' }`, the database of the connection; `KnexConditionAdapter` throws for a wrong name, the other two do not notice it. (condition-builder 1.x and 2.x: no argument.)
-- `null` or `undefined` in a call of the builder throws, also in `create({ field: null })`. `IS NULL`: `.where('field').isNull()` or `{ field: { $isnull: true } }`. (condition-builder 2.x: `null` means `IS NULL`; 1.x: it finds no row.)
-- `$ilike` on SQL Server is sent as `LIKE`, and the collation of the column decides about upper and lower case. (condition-builder 1.x and 2.x: an SQL error with `MikroRepository`.)
+- `conditionRegistry` starts empty: register `KnexConditionAdapter` (`AdapterType.KNEX`), or `MikroOrmConditionAdapter` (`AdapterType.MIKROORM`) plus `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `stream()`. Without it, the first call with a condition throws `Serializer '...' not registered`. Each adapter takes `{ dialect: 'postgres' }` or `{ dialect: 'mssql' }`, the database of the connection; `KnexConditionAdapter` throws for a wrong name, the other two do not notice it.
+- `null` or `undefined` in a call of the builder throws, also in `create({ field: null })`. `IS NULL`: `.where('field').isNull()` or `{ field: { $isnull: true } }`.
+- `$ilike` on SQL Server is sent as `LIKE`, and the collation of the column decides about upper and lower case.
 - A condition without fields matches every row, also in `update()` and `delete()`.
 - `findPartial` and `insertMany` do not map their result. `findPartial`: column names with Knex, property names plus the primary key with MikroORM. `insertMany`: the saved rows with Knex, the primary keys with MikroORM.
 - `insertMany` (4.1): at most `batchSize` rows in one `INSERT` (default 1000, lowered to what the database takes; not a positive integer: throws, nothing sent). Several statements run in one transaction, the open one of the scope or an own one: an awaited call saves all rows or none. Not awaited inside `scope.transaction()`, it can be saved in part without an error of the transaction. MikroORM cuts further by its own `batchSize` (300) when the mapper returns entities. From about 10,000 rows use `bulkInsert()`, unless the ids are needed.
@@ -715,7 +715,7 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 
 | Dependency | Required for |
 |---|---|
-| `@cleverjs/condition-builder` (`^1.1.0 \|\| ^2.0.0 \|\| ^3.0.0`; take 3.x, the older ones have security faults) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
+| `@cleverjs/condition-builder` (`^3.0.0`; the older versions have security faults) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
 | `@mikro-orm/core` (`^7.2.17`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (`>=0.29.9 <0.30.0`) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |
