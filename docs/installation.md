@@ -104,13 +104,13 @@ pnpm add @cleverjs/toolkit @cleverjs/condition-builder
 
 ### The version of the condition builder
 
-The toolkit accepts only `@cleverjs/condition-builder` 3.x, which the commands above install. The older versions let a client filter by columns that it should not reach.
+The toolkit accepts `@cleverjs/condition-builder` 3.1 or a later 3.x, which the commands above install. Versions 1.x and 2.x let a client filter by columns that it should not reach. Version 3.0 brings the driver `mysql2` into services that have no MySQL.
 
 A service that still has 1.x or 2.x raises both packages in one step. It does not compile against 3.0 without changes: [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) says what to change.
 
 ### Keep unused packages out
 
-The toolkit marks the database packages as optional, but pnpm installs all of them anyway: `knex`, `tedious`, `mysql2` and others. GitHub Packages leaves the mark out of its answer, so pnpm takes them for required ([report](https://github.com/orgs/community/discussions/51104)). Nothing loads them, but they make the image of the service larger, and a security scanner reports their faults.
+The toolkit marks the database packages as optional, but pnpm installs all of them anyway, such as `knex` and `tedious` in a service with MikroORM on PostgreSQL. GitHub Packages leaves the mark out of its answer, so pnpm takes them for required ([report](https://github.com/orgs/community/discussions/51104)). Nothing loads them, but they make the image of the service larger, and a security scanner reports their faults.
 
 Tell pnpm in the `pnpm-workspace.yaml` of your service which packages the toolkit and the condition builder should go without. For MikroORM on PostgreSQL:
 
@@ -119,19 +119,18 @@ overrides:
   "@cleverjs/toolkit>knex": "-"
   "@cleverjs/toolkit>tedious": "-"
   "@cleverjs/condition-builder>knex": "-"
-  "@cleverjs/condition-builder>mysql2": "-"
 ```
 
 Other services leave out other packages:
 
 | Your service uses | `@cleverjs/toolkit>` | `@cleverjs/condition-builder>` |
 |---|---|---|
-| MikroORM, PostgreSQL | `knex`, `tedious` | `knex`, `mysql2` |
-| MikroORM, SQL Server | `knex`, `pg`, `pg-copy-streams` | `knex`, `mysql2` |
-| Knex, PostgreSQL | `@mikro-orm/core`, `kysely`, `tedious` | `@mikro-orm/core`, `kysely`, `mysql2` |
-| Knex, SQL Server | `@mikro-orm/core`, `kysely`, `pg`, `pg-copy-streams` | `@mikro-orm/core`, `kysely`, `mysql2` |
+| MikroORM, PostgreSQL | `knex`, `tedious` | `knex` |
+| MikroORM, SQL Server | `knex`, `pg`, `pg-copy-streams` | `knex` |
+| Knex, PostgreSQL | `@mikro-orm/core`, `kysely`, `tedious` | `@mikro-orm/core`, `kysely` |
+| Knex, SQL Server | `@mikro-orm/core`, `kysely`, `pg`, `pg-copy-streams` | `@mikro-orm/core`, `kysely` |
 
-Then run `pnpm install` and commit the lockfile. In a service with MikroORM on PostgreSQL, `node_modules` became 12 MB instead of 84 MB.
+Then run `pnpm install` and commit the lockfile. In a service with MikroORM on PostgreSQL, `node_modules` became 12 MB instead of 82 MB.
 
 - **List only packages that the service does not use.** The toolkit may not find a package that is listed here, even when the service installs it itself. Take the line out when you begin to use the package.
 - **Keep the name before the `>`.** A line with only `knex` removes Knex from every package of the service, also from one that needs it.

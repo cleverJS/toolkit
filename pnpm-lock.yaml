@@ -13,8 +13,8 @@ importers:
         version: 2.8.1
     devDependencies:
       '@cleverjs/condition-builder':
-        specifier: ^3.0.0
-        version: 3.0.0(@mikro-orm/core@7.2.17)(knex@3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0))(kysely@0.29.10)(mysql2@3.27.0(@types/node@22.20.1))
+        specifier: ^3.1.0
+        version: 3.1.0(@mikro-orm/core@7.2.17)(knex@3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0))(kysely@0.29.10)
       '@eslint/eslintrc':
         specifier: ^3.3.3
         version: 3.3.6
@@ -86,7 +86,7 @@ importers:
         version: 17.9.0
       knex:
         specifier: ^3.2.10
-        version: 3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0)
+        version: 3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0)
       kysely:
         specifier: ^0.29.10
         version: 0.29.10
@@ -248,14 +248,13 @@ packages:
   '@borewit/text-codec@0.2.2':
     resolution: {integrity: sha512-DDaRehssg1aNrH4+2hnj1B7vnUGEjU6OIlyRdkMd0aUdIUvKXrJfXsy8LVtXAy7DRvYVluWbMspsRhz2lcW0mQ==}
 
-  '@cleverjs/condition-builder@3.0.0':
-    resolution: {integrity: sha512-MlwusyIokl1OvdNxA+746Fl6rTjSBbOeuAmTSePfApFAMOdNyH9QPDa/YwSQyViRFvQ2U5fTYegJDPTa24tBOw==, tarball: https://npm.pkg.github.com/download/@cleverjs/condition-builder/3.0.0/797a151a7aa9ca97488a7d26b100b137b2c5e2bc}
+  '@cleverjs/condition-builder@3.1.0':
+    resolution: {integrity: sha512-0n/5G10PhbH3GEn5w6j2K9t2KRC4ocT26qZiEi4Tj2JFeZYij4ckpNAZqspTlqpCnCYbEi+7aU7XKqUn+3ggwg==, tarball: https://npm.pkg.github.com/download/@cleverjs/condition-builder/3.1.0/4e5d1836e7caae2110e3a50c239cdd3d65c4b025}
     engines: {node: '>=22.17'}
     peerDependencies:
       '@mikro-orm/core': ^6.6.22 || >=7.2.17
       knex: '>=3.0.1'
       kysely: ^0.28.18 || >=0.29.7
-      mysql2: '>=3.26.7'
 
   '@cspotcode/source-map-support@0.8.1':
     resolution: {integrity: sha512-IchNf6dN4tHoMFIn/7OE8LWZ19Y6q/67Bmf6vnGREv8RSbBVb9LPJxEcnwrcwX6ixSvaiGoomAUvu4YSxXrVgw==}
@@ -983,10 +982,6 @@ packages:
   asynckit@0.4.0:
     resolution: {integrity: sha512-Oei9OH4tRh0YqU3GxhX79dM/mwVgvbZJaSNaRk+bshkj0S5cfHcgYakreBjrHwatXKbz+IoIdYLxrKim2MjW0Q==}
 
-  aws-ssl-profiles@1.1.2:
-    resolution: {integrity: sha512-NZKeq9AfyQvEeNlN0zSYAaWrmBffJh3IELMZfRpJVWgrpEbtEpnjvzqBPf+mxoI287JohRDoa+/nsfqqiZmF6g==}
-    engines: {node: '>= 6.0.0'}
-
   b4a@1.8.1:
     resolution: {integrity: sha512-aiqre1Nr0B/6DgE2N5vwTc+2/oQZ4Wh1t4NznYY4E00y8LCt6NqdRv81so00oo27D8MVKTpUa/MwUUtBLXCoDw==}
     peerDependencies:
@@ -1476,9 +1471,6 @@ packages:
   functional-red-black-tree@1.0.1:
     resolution: {integrity: sha512-dsKNQNdj6xA3T+QlADDA7mOSlX0qiMINjn0cgr+eGHGsbSHzTabcIogz2+p/iqP1Xs6EP/sS2SbqH+brGTbq0g==}
 
-  generate-function@2.3.1:
-    resolution: {integrity: sha512-eeB5GfMNeevm/GRYq20ShmsaGcmI81kIX2K9XQx5miC8KdHaC6Jm0qQ8ZNeGOi7wYB8OsdxKs+Y2oVuTFuVwKQ==}
-
   get-intrinsic@1.3.0:
     resolution: {integrity: sha512-9fSjSaos/fRIVIp+xSJlE6lfwhES7LNtKaCBIamHsjr2na1BiABJPo0mOjjz8GJDURarmCPGqaiVg5mfjb98CQ==}
     engines: {node: '>= 0.4'}
@@ -1642,9 +1634,6 @@ packages:
   is-plain-obj@4.1.0:
     resolution: {integrity: sha512-+Pgi+vMuUNkJyExiMBt5IlFoMyKnr5zhJ4Uspz58WOhBF5QoIZkFyNHIbBAtHwzVAgk5RtndVNsDRN61/mmDqg==}
     engines: {node: '>=12'}
-
-  is-property@1.0.2:
-    resolution: {integrity: sha512-Ks/IoX00TtClbGQr4TWXemAnktAQvYB7HzcCxDGqEZU6oCmb2INHuOoKxbtR+HFkmYWBKv/dOZtGRiAjDhj92g==}
 
   is-stream@3.0.0:
     resolution: {integrity: sha512-LnQR4bZ9IADDRSkvpqMGvt/tEJWclzklNgSw48V5EAaAeDd6qGvN8ei6k5p0tvxSR171VmGyHuTiAOfxAbr8kA==}
@@ -1885,16 +1874,9 @@ packages:
   lodash@4.18.1:
     resolution: {integrity: sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q==}
 
-  long@5.3.2:
-    resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
-
   lowercase-keys@3.0.0:
     resolution: {integrity: sha512-ozCC6gdQ+glXOQsveKD0YsDy8DSQFjDTz4zyzEHNV5+JP5D62LmfDZ6o1cycFx9ouG940M5dE8C8CTewdj2YWQ==}
     engines: {node: ^12.20.0 || ^14.13.1 || >=16.0.0}
-
-  lru.min@1.1.5:
-    resolution: {integrity: sha512-5J9ysMYUpYIg9RF2vJpy9SinEmSviFSe0GyPpCQ4L5QSkLAgeLXlTAOu2ZwWUU5m+0SBl6gUU1R1ZQB3aKypfA==}
-    engines: {bun: '>=1.0.0', deno: '>=1.30.0', node: '>=8.0.0'}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -1979,12 +1961,6 @@ packages:
 
   ms@2.1.3:
     resolution: {integrity: sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==}
-
-  mysql2@3.27.0:
-    resolution: {integrity: sha512-KpQtTHxL5zxnAgkxeTGxqD7IJozLIXleWLXw814ic07jY/+1N6r2CFjdvzdwGmN8hmKRbkFzWSPigEhpubliLw==}
-    engines: {node: '>= 8.0'}
-    peerDependencies:
-      '@types/node': '>= 8'
 
   nanoid@3.3.17:
     resolution: {integrity: sha512-xQLf0A3HOMlgHq0n247/LRuAOYmB7dXJ/DvAxGvsSBij45XtBSmQycu+F8ODbHwns/XyFZagyL1+J0Offw1E0g==}
@@ -2399,10 +2375,6 @@ packages:
   split2@4.2.0:
     resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
     engines: {node: '>= 10.x'}
-
-  sql-escaper@1.10.6:
-    resolution: {integrity: sha512-ayQ91lFQje78cQMzDTJnJiFIQ3qP/VCKOhvIobRibXZ1jKdkRdi9Wvwa+iecG3dXjvB3L3Fce9SVBSTiQppYLA==}
-    engines: {bun: '>=1.0.0', deno: '>=2.0.0', node: '>=12.0.0'}
 
   stackback@0.0.2:
     resolution: {integrity: sha512-1XMJE5fQo1jGH6Y/7ebnwPOBEkIEnT4QF32d5R1+VXdXveM0IBMJt8zfaxX1P3QhVwrYe+576+jkANtSS2mBbw==}
@@ -2940,12 +2912,11 @@ snapshots:
 
   '@borewit/text-codec@0.2.2': {}
 
-  '@cleverjs/condition-builder@3.0.0(@mikro-orm/core@7.2.17)(knex@3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0))(kysely@0.29.10)(mysql2@3.27.0(@types/node@22.20.1))':
+  '@cleverjs/condition-builder@3.1.0(@mikro-orm/core@7.2.17)(knex@3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0))(kysely@0.29.10)':
     dependencies:
       '@mikro-orm/core': 7.2.17
-      knex: 3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0)
+      knex: 3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0)
       kysely: 0.29.10
-      mysql2: 3.27.0(@types/node@22.20.1)
 
   '@cspotcode/source-map-support@0.8.1':
     dependencies:
@@ -3671,8 +3642,6 @@ snapshots:
 
   asynckit@0.4.0: {}
 
-  aws-ssl-profiles@1.1.2: {}
-
   b4a@1.8.1: {}
 
   balanced-match@1.0.2: {}
@@ -4145,10 +4114,6 @@ snapshots:
 
   functional-red-black-tree@1.0.1: {}
 
-  generate-function@2.3.1:
-    dependencies:
-      is-property: 1.0.2
-
   get-intrinsic@1.3.0:
     dependencies:
       call-bind-apply-helpers: 1.0.2
@@ -4297,8 +4262,6 @@ snapshots:
 
   is-plain-obj@4.1.0: {}
 
-  is-property@1.0.2: {}
-
   is-stream@3.0.0: {}
 
   is-stream@4.0.1: {}
@@ -4382,7 +4345,7 @@ snapshots:
 
   kind-of@6.0.3: {}
 
-  knex@3.3.0(better-sqlite3@12.11.1)(mysql2@3.27.0(@types/node@22.20.1))(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0):
+  knex@3.3.0(better-sqlite3@12.11.1)(pg-query-stream@4.16.0(pg@8.23.1))(pg@8.23.1)(tedious@20.6.0):
     dependencies:
       colorette: 2.0.19
       commander: 10.0.1
@@ -4400,7 +4363,6 @@ snapshots:
       tildify: 2.0.0
     optionalDependencies:
       better-sqlite3: 12.11.1
-      mysql2: 3.27.0(@types/node@22.20.1)
       pg: 8.23.1
       pg-query-stream: 4.16.0(pg@8.23.1)
       tedious: 20.6.0
@@ -4489,11 +4451,7 @@ snapshots:
 
   lodash@4.18.1: {}
 
-  long@5.3.2: {}
-
   lowercase-keys@3.0.0: {}
-
-  lru.min@1.1.5: {}
 
   magic-string@0.30.21:
     dependencies:
@@ -4562,16 +4520,6 @@ snapshots:
   ms@2.1.2: {}
 
   ms@2.1.3: {}
-
-  mysql2@3.27.0(@types/node@22.20.1):
-    dependencies:
-      '@types/node': 22.20.1
-      aws-ssl-profiles: 1.1.2
-      generate-function: 2.3.1
-      iconv-lite: 0.7.3
-      long: 5.3.2
-      lru.min: 1.1.5
-      sql-escaper: 1.10.6
 
   nanoid@3.3.17: {}
 
@@ -4966,8 +4914,6 @@ snapshots:
   source-map@0.7.6: {}
 
   split2@4.2.0: {}
-
-  sql-escaper@1.10.6: {}
 
   stackback@0.0.2: {}
 

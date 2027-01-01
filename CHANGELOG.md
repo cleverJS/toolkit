@@ -10,10 +10,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [4.5.0] - Unreleased
 
-This version makes three failures easier to answer: a row that is not there, a page that cannot exist, and a wait for a lock that takes too long.
+This version makes three failures easier to answer: a row that is not there, a page that cannot exist, and a wait for a lock that takes too long. It also demands `@cleverjs/condition-builder` 3.1.
 
 ### Act or check before you upgrade
 
+- **Raise `@cleverjs/condition-builder` to 3.1.0 or later in the same step.** Before, 3.0.0 was enough. Version 3.0.0 brings the driver `mysql2` into services that have no MySQL, and 3.1.0 no longer does. With an older version you get a peer warning, or an error if your package manager is strict. Coming from 3.0.0, look at two things: some error texts of `deserialize()` changed, and the type `AllowedFields` has one more form. See the [changelog](https://github.com/cleverJS/condition-builder/blob/main/CHANGELOG.md) of that package. From 1.x or 2.x, follow [Upgrading to 3.0](https://github.com/cleverJS/condition-builder/blob/main/docs/upgrading-to-3.0.md) first.
 - **`new Paginator()` refuses a page that cannot exist.** It throws a `RangeError` with the code `ERR_PAGE_OUT_OF_RANGE` when the page size or the first row of the page is not a whole number up to 2^53 - 1. Before, the result depended on the library:
 
   | Options | `KnexRepository` | `MikroRepository` |

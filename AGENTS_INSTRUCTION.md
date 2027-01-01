@@ -715,7 +715,7 @@ await scope.transaction(async () => {
 
 All optional except `@cleverjs/condition-builder`. Supported: PostgreSQL 17 and later, tested on 18; SQL Server 2019 and later, tested on 2019.
 
-pnpm installs the optional ones too, because GitHub Packages leaves `peerDependenciesMeta` out of its answer. Keep out what the service does not use with `overrides` in `pnpm-workspace.yaml`, such as `"@cleverjs/toolkit>tedious": "-"`, also for `@cleverjs/condition-builder>` (`knex`, `mysql2`, …). The list for each library and database: `docs/installation.md`, "Keep unused packages out". Never list a package the service uses. `packageExtensions` does not remove what the lockfile already has. A Dockerfile must copy `pnpm-workspace.yaml` too, or the frozen install fails with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`.
+pnpm installs the optional ones too, because GitHub Packages leaves `peerDependenciesMeta` out of its answer. Keep out what the service does not use with `overrides` in `pnpm-workspace.yaml`, such as `"@cleverjs/toolkit>tedious": "-"`, also for `@cleverjs/condition-builder>` (`knex`, or `@mikro-orm/core` and `kysely`). The list for each library and database: `docs/installation.md`, "Keep unused packages out". Never list a package the service uses. `packageExtensions` does not remove what the lockfile already has. A Dockerfile must copy `pnpm-workspace.yaml` too, or the frozen install fails with `ERR_PNPM_LOCKFILE_CONFIG_MISMATCH`.
 
 **Load-time vs. call-time.** The root, `/knex` and `/mikro` need `@cleverjs/condition-builder` to be imported, and `/mikro` also `@mikro-orm/core` and `kysely`. `/objects` and `/streams` need nothing. Driver peers (`tedious`, `pg`, `pg-copy-streams`) are resolved on first use inside the strategy that needs them — so importing `/knex` or `/mikro` never forces a driver you do not use, and a Postgres-only service needs no MSSQL driver. Hitting a driver-backed path without its peer throws `"<feature> requires the optional peer dependency '<pkg>', which is not installed. Install it: pnpm add <pkg>"`.
 
@@ -723,7 +723,7 @@ When adding engine-bound code: load drivers via `loadOptionalPeer(name, feature,
 
 | Dependency | Required for |
 |---|---|
-| `@cleverjs/condition-builder` (`^3.0.0`; the older versions have security faults) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
+| `@cleverjs/condition-builder` (`^3.1.0`; 1.x and 2.x have security faults, 3.0 brings `mysql2` along) | Condition-based queries in repositories. Register `KyselyConditionAdapter` (`AdapterType.KYSELY`) for `MikroRepository.stream()`. **Not optional.** |
 | `@mikro-orm/core` (`^7.2.17`) | `MikroRepository`, `MikroConnectionScope`. Keep the driver package (`@mikro-orm/postgresql` / `@mikro-orm/mssql`) on the same version: it brings the kysely the fixes need. With `tedious` 20.0.0 (old `@mikro-orm/mssql`), `stream()` on SQL Server ends the process |
 | `@mikro-orm/decorators` | Optional. Only if you choose decorator-based entities instead of the recommended `defineEntity()` from `@mikro-orm/core`. `/legacy` = TS experimental (needs `reflect-metadata`); `/es` = stage-3 standard. |
 | `kysely` (`>=0.29.9 <0.30.0`) | Runtime query builder used by MikroORM v7 and by the Mikro-side bulk insert strategies. Required to import `/mikro`. |
