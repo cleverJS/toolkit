@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [4.5.0] - Unreleased
+## [4.5.0] - 2027-01-01
 
 This version makes three failures easier to answer: a row that is not there, a page that cannot exist, and a wait for a lock that takes too long. It also demands `@cleverjs/condition-builder` 3.1.
 
